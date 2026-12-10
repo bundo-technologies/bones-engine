@@ -30,6 +30,9 @@
 #include <editor/editor.h>
 #include <editor/ui/editor_ui.h>
 #include <editor/rendering/gizmo.h>
+#if defined(BONES_FLTK)
+#include <editor_fltk/editor_window.h>
+#endif
 #endif
 
 #include <engine/cpu.h>
@@ -294,7 +297,13 @@ int Engine::Init(int argc, char* argv[])
 	PluginManager::Init();
 #endif
 	Gizmo::Init();
+#if defined(BONES_FLTK)
+	// The FLTK shell is created by Window::Init; ImGui is not initialized in
+	// that build.
+	const int editorUiInitResult = 0;
+#else
 	const int editorUiInitResult = EditorUI::Init();
+#endif
 	if (editorUiInitResult != 0)
 	{
 		Debug::PrintError("-------- Editor UI init error code: " + std::to_string(editorUiInitResult) + " --------", true);
@@ -312,7 +321,7 @@ int Engine::Init(int argc, char* argv[])
 #endif
 
 #if defined(EDITOR)
-	if (s_engineArgs.sceneSmoke)
+	if (s_engineArgs.sceneSmoke || s_engineArgs.fltkDemo)
 	{
 		s_smokeFrames = 0;
 		s_smokeSceneDrawn = false;
@@ -392,6 +401,13 @@ void Engine::CheckEvents()
 {
 	SCOPED_PROFILER("Engine::CheckEvents", scopeBenchmark);
 	int focusCount = 0;
+#if defined(BONES_FLTK)
+	// Let FLTK dispatch keyboard, mouse and window events. SDL is only used for
+	// gamepads in the FLTK editor.
+	EditorWindow::PollEvents();
+	InputSystem::UpdateControllers();
+	return;
+#endif
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 
 	InputSystem::UpdateControllers();
@@ -507,6 +523,11 @@ void Engine::Loop()
 		{
 			SCOPED_PROFILER("Engine::Loop", scopeBenchmark);
 
+#if defined(BONES_FLTK)
+			// FLTK may have made another widget's context current.
+			EditorWindow::MakeCurrent();
+#endif
+
 			// Update time, inputs and network
 			Time::UpdateTime();
 			InputSystem::ClearInputs();
@@ -589,6 +610,9 @@ void Engine::Loop()
 				s_canUpdateAudio = true;
 
 				// Draw
+#if defined(BONES_FLTK)
+				EditorWindow::Update();
+#endif
 				Graphics::Draw();
 
 				if (!Screen::nextScreenshotFileName.empty())
@@ -622,7 +646,7 @@ void Engine::Loop()
 			}
 
 #if defined(EDITOR)
-			if (s_engineArgs.sceneSmoke)
+			if (s_engineArgs.sceneSmoke || s_engineArgs.fltkDemo)
 			{
 				if (!s_smokeSceneDrawn)
 				{
@@ -632,7 +656,9 @@ void Engine::Loop()
 						Graphics::Draw();
 						s_smokeSceneDrawn = true;
 						s_smokeFrames = 0;
-						Debug::Print("-------- Scene smoke test scene drawn --------", true);
+						Debug::Print(s_engineArgs.sceneSmoke
+							? "-------- Scene smoke test scene drawn --------"
+							: "-------- FLTK demo scene drawn --------", true);
 						if (!ValidateSceneSmokeFrame())
 						{
 							s_isRunning = false;
@@ -644,7 +670,7 @@ void Engine::Loop()
 						s_isRunning = false;
 					}
 				}
-				else if (++s_smokeFrames >= 3)
+				else if (s_engineArgs.sceneSmoke && ++s_smokeFrames >= 3)
 				{
 					Debug::Print("-------- Scene smoke test passed --------", true);
 					s_isRunning = false;
@@ -658,7 +684,7 @@ void Engine::Loop()
 
 		Performance::CheckIfSavingIsNeeded();
 
-#if defined(EDITOR)
+#if defined(EDITOR) && !defined(BONES_FLTK)
 		Editor::Draw();
 #endif
 		Debug::SendProfilerDataToServer();
@@ -675,7 +701,7 @@ void Engine::Stop()
 		return;
 
 	s_isRunning = true;
-#if defined(EDITOR)
+#if defined(EDITOR) && !defined(BONES_FLTK)
 	ImGui::SaveIniSettingsToDisk("imgui.ini");
 #endif
 
@@ -697,6 +723,9 @@ void Engine::Stop()
 
 #if defined(EDITOR)
 	Editor::Stop();
+#endif
+#if defined(BONES_FLTK)
+	EditorWindow::Stop();
 #endif
 #if defined(EDITOR) && (defined(_WIN32) || defined(_WIN64))
 	PluginManager::Stop();
@@ -722,7 +751,7 @@ void Engine::Quit()
 
 	Debug::Print("-------- Quitting the game --------", true);
 
-#if defined(EDITOR)
+#if defined(EDITOR) && !defined(BONES_FLTK)
 	if (s_isRunning)
 	{
 		const bool cancelQuit = SceneManager::OnQuit(SceneManager::DialogMode::ShowDialog);
@@ -746,6 +775,11 @@ void Engine::ParseEngineArguments(int argc, char* argv[])
 		if (param == "--scene-smoke")
 		{
 			s_engineArgs.sceneSmoke = true;
+			continue;
+		}
+		if (param == "--fltk-demo")
+		{
+			s_engineArgs.fltkDemo = true;
 			continue;
 		}
 		const size_t equalsIndex = param.find("=");

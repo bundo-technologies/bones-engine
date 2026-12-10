@@ -21,7 +21,7 @@ It is a continuation of [Xenity Engine](https://github.com/Fewnity/Xenity-Engine
 - **0.03** (started) — Vulkan backend foundation: headless device, buffers, shaders, pipelines, descriptor bindings, offscreen rendering and readback. Remaining: swapchain presentation and the 1.4 feature set.
 - **0.04** — Jolt Physics replaces Bullet, with a new physics format.
 - **0.05** — Stable plugin ABI (Nim scripting support is exploratory).
-- **0.06** — FLTK-based editor UI.
+- **0.06** (in progress) — FLTK-based editor UI. The FLTK window, `Fl_Gl_Window` viewport, fltheme application and themed menu bar are in place behind `-Dfltk=true`; the editor panels are being ported.
 
 ## Compatibility
 
@@ -47,6 +47,30 @@ zig build run                 # build and run the editor
 zig build -Doptimize=ReleaseFast
 zig build -Dvulkan=false      # build without the Vulkan backend
 ```
+
+### FLTK editor (migration in progress)
+
+The editor UI is being ported from ImGui to FLTK 1.4 with the sibling
+`fltk-theme-engine`. The migration is behind a build flag while the panels are
+ported:
+
+```sh
+sudo pacman -S fltk cairo gcc
+# install fltheme from the sibling checkout (default prefix /usr/local)
+cmake -S ../fltk-theme-engine -B ../fltk-theme-engine/build
+cmake --build ../fltk-theme-engine/build -j
+sudo cmake --install ../fltk-theme-engine/build
+
+zig build -Dfltk=true
+cd zig-out/bin && ./bones_editor --fltk-demo
+```
+
+`-Dfltk=true` replaces the SDL window/ImGui host with an FLTK window and an
+`Fl_Gl_Window` viewport. The ImGui sources still compile during the port but are
+not initialized. `--fltk-demo` creates a temporary project with a lit cube, like
+`--scene-smoke`, and keeps the editor open. Linux currently uses the X11 backend
+(XWayland works) because the viewport loads GL through GLX; the EGL/Wayland path
+is still to do. The runtime and PS3 builds are not affected.
 
 On Windows, target Zig's MinGW ABI:
 

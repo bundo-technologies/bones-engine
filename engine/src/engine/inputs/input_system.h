@@ -410,6 +410,20 @@ public:
 	*/
 	static void ShowMouse();
 
+#if defined(BONES_FLTK)
+	/**
+	* @brief [FLTK editor] Feed a keyboard or mouse button event into the input system.
+	*/
+	static void FeedKey(const KeyCode keyCode, const bool pressed, const int controllerIndex = 0)
+	{
+		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
+		{
+			return;
+		}
+		SetInput(pressed, keyCode, controllerIndex);
+	}
+#endif
+
 	static Vector2 mousePosition;
 	static Vector2 mouseSpeed;
 	static Vector2 mouseSpeedRaw;

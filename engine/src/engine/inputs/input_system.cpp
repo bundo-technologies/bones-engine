@@ -71,7 +71,10 @@ void InputSystem::Init()
 void InputSystem::HideMouse()
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	// The FLTK editor owns the cursor; nothing to do here yet.
+	s_hidedMouse = true;
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	SDL_SetWindowRelativeMouseMode(Window::s_window, true);
 #endif
 	s_hidedMouse = true;
@@ -80,7 +83,9 @@ void InputSystem::HideMouse()
 void InputSystem::ShowMouse()
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	s_hidedMouse = false;
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	SDL_SetWindowRelativeMouseMode(Window::s_window, false);
 #endif
 	s_hidedMouse = false;

@@ -253,10 +253,31 @@ public:
 	*/
 	[[nodiscard]] std::unique_ptr<uint8_t[]> GetRawFrameBuffer();
 
+#if defined(BONES_FLTK)
+	/**
+	* @brief [FLTK editor] True when this camera belongs to the editor viewport.
+	*/
+	[[nodiscard]] bool IsEditorCamera() const
+	{
+		return m_isEditor;
+	}
+
+	/**
+	* @brief [FLTK editor] Backend framebuffer containing the resolved frame.
+	*/
+	[[nodiscard]] unsigned int GetFrameBufferId() const
+	{
+		return m_renderTarget ? static_cast<unsigned int>(m_renderTarget->GetNativeHandle()) : 0u;
+	}
+#endif
+
 protected:
 	friend class SceneMenu;
 	friend class GameMenu;
 	friend class Shader;
+#if defined(BONES_FLTK)
+	friend class EditorWindow;
+#endif
 	friend class ShaderOpenGL;
 	friend class ShaderRSX;
 	friend class RendererOpengl;

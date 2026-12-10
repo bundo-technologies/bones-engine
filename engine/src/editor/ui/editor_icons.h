@@ -58,6 +58,7 @@ public:
 
 private:
 	friend class EditorUI;
+	friend class Editor;
 
 	/**
 	* @brief Load all editor icons

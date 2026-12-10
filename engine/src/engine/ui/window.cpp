@@ -6,6 +6,8 @@
 
 #include "window.h"
 
+#include <cstdlib>
+
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 #include <glad/gl.h>
 #endif
@@ -27,6 +29,10 @@
 #include "screen.h"
 #include <engine/debug/stack_debug_object.h>
 
+#if defined(BONES_FLTK)
+#include <editor_fltk/editor_window.h>
+#endif
+
 int Window::s_width = 0;
 int Window::s_height = 0;
 float Window::s_aspect = 0;
@@ -42,10 +48,12 @@ void Window::SetResolution(const int width_, const int height_)
 	s_height = height_;
 	Screen::s_width = s_width;
 	Screen::s_height = s_height;
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	OnResize();
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	if (s_window != nullptr)
-#endif
 		OnResize();
+#endif
 }
 
 void Window::OnResize()
@@ -82,7 +90,9 @@ int Window::GetTitleBarHeight()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
 	int size = 0;
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	// The FLTK top-level frame is managed by the window manager.
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	SDL_GetWindowBordersSize(s_window, &size, nullptr, nullptr, nullptr);
 #endif
 	return size;
@@ -99,6 +109,35 @@ int Window::Init()
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	// The FLTK GL viewport currently loads functions through GLX. Force the
+	// X11 backend (XWayland is fine) until the EGL/Wayland path exists.
+#if defined(__LINUX__)
+	if (std::getenv("FLTK_BACKEND") == nullptr)
+	{
+		setenv("FLTK_BACKEND", "x11", 0);
+	}
+#endif
+
+	// FLTK owns the editor window and the GL context. SDL is only kept for
+	// gamepads; keyboard and mouse events come from FLTK.
+	if (!SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD))
+	{
+		std::string sdlError = SDL_GetError();
+		Debug::PrintError("[Window::Init] SDL_Init Error: " + sdlError);
+		return static_cast<int>(WindowError::WND_ERROR_SDL_INIT);
+	}
+
+	const int fltkInitResult = EditorWindow::Init();
+	if (fltkInitResult != 0)
+	{
+		Debug::PrintError("[Window::Init] FLTK editor window init failed");
+		return fltkInitResult;
+	}
+
+	OnResize();
+	UpdateWindowTitle();
+#else
 	//  Init SDL
 	const bool sdlInitResult = SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS);
 	if (!sdlInitResult)
@@ -146,6 +185,7 @@ int Window::Init()
 #endif
 
 	UpdateWindowTitle();
+#endif // BONES_FLTK
 #endif
 	Debug::Print("-------- Window initiated --------", true);
 	return 0;
@@ -154,7 +194,9 @@ int Window::Init()
 void Window::UpdateScreen()
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	EditorWindow::Flush();
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	SDL_GL_SwapWindow(s_window);
 #endif
 }
@@ -190,14 +232,20 @@ void Window::UpdateWindowTitle()
 
 	}
 	newTitle += std::string(ENGINE_NAME) + " " + ENGINE_VERSION;
+#if defined(BONES_FLTK)
+	EditorWindow::SetTitle(newTitle);
+#else
 	SDL_SetWindowTitle(s_window, newTitle.c_str());
+#endif
 #endif
 }
 
 void Window::SetFullScreenMode(bool enable)
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_FLTK)
+	EditorWindow::SetFullScreen(enable);
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	SDL_SetWindowFullscreen(s_window, enable);
 	//if (enable)
 	//	SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);

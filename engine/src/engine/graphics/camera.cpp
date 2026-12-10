@@ -80,8 +80,8 @@ std::unique_ptr<uint8_t[]> Camera::GetRawFrameBuffer()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
-	const size_t frameBufferWidth = Window::GetWidth();
-	const size_t frameBufferHeight = Window::GetHeight();
+	const size_t frameBufferWidth = static_cast<size_t>(m_width);
+	const size_t frameBufferHeight = static_cast<size_t>(m_height);
 
 	if (frameBufferWidth == 0 || frameBufferHeight == 0)
 	{

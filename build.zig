@@ -40,6 +40,7 @@ fn createEngineModule(
     optimize: std.builtin.OptimizeMode,
     is_windows: bool,
     editor: bool,
+    fltk: bool,
     vulkan: bool,
     game_include: ?[]const u8,
     cpp_sources: []const []const u8,
@@ -59,6 +60,12 @@ fn createEngineModule(
     mod.addCMacro("NOMINMAX", "1");
     mod.addCMacro("_CRT_SECURE_NO_WARNINGS", "1");
     if (editor) mod.addCMacro("EDITOR", "1");
+    if (editor and fltk) {
+        mod.addCMacro("BONES_FLTK", "1");
+        // fltheme is installed system-wide (cmake --install); its headers and
+        // static library live under /usr/local by default.
+        mod.addIncludePath(.{ .cwd_relative = "/usr/local/include" });
+    }
     if (vulkan) mod.addCMacro("BONES_VULKAN", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
@@ -86,6 +93,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const editor = b.option(bool, "editor", "Build the editor UI") orelse true;
+    const fltk = b.option(bool, "fltk", "Build the editor UI with FLTK instead of ImGui") orelse false;
     const game_source = b.option([]const u8, "game-source", "Game project root containing game_code/source (required when -Deditor=false)") orelse null;
     if (!editor and game_source == null) {
         @panic("-Deditor=false requires -Dgame-source=<path>");
@@ -104,6 +112,11 @@ pub fn build(b: *std.Build) void {
     dirs.append(b.allocator, EnginePaths.third_party ++ "/bullet") catch @panic("OOM");
     if (editor) {
         dirs.append(b.allocator, EnginePaths.engine_src ++ "/editor") catch @panic("OOM");
+        if (fltk) {
+            dirs.append(b.allocator, EnginePaths.engine_src ++ "/editor_fltk") catch @panic("OOM");
+        }
+        // The ImGui editor sources still compile while panels are ported one by
+        // one; they are simply not initialized when BONES_FLTK is set.
         dirs.append(b.allocator, EnginePaths.third_party ++ "/imgui") catch @panic("OOM");
         dirs.append(b.allocator, EnginePaths.third_party ++ "/implot") catch @panic("OOM");
         if (optimize == .debug) {
@@ -124,7 +137,7 @@ pub fn build(b: *std.Build) void {
 
     // Compile-only target: validates that every source builds for a platform
     // without requiring that platform's prebuilt libraries to be linkable.
-    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, vulkan, game_include, cpp_sources.items, c_sources.items);
+    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, fltk, vulkan, game_include, cpp_sources.items, c_sources.items);
     const check = b.addLibrary(.{
         .name = "bones_engine_check",
         .root_module = check_mod,
@@ -133,7 +146,7 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "Compile the engine without linking");
     check_step.dependOn(&check.step);
 
-    const mod = createEngineModule(b, target, optimize, is_windows, editor, vulkan, game_include, cpp_sources.items, c_sources.items);
+    const mod = createEngineModule(b, target, optimize, is_windows, editor, fltk, vulkan, game_include, cpp_sources.items, c_sources.items);
     const exe = b.addExecutable(.{
         .name = if (editor) "bones_editor" else "bones_runtime",
         .root_module = mod,
@@ -182,6 +195,10 @@ pub fn build(b: *std.Build) void {
             exe.root_module.addLibraryPath(b.path(b.fmt("{s}/libs/x64", .{EnginePaths.third_party})));
         }
     } else {
+        // Prefer the system libraries over the vendored archives. The vendored
+        // libcurl.a was built against OpenSSL 1.1 and cannot resolve ENGINE_*
+        // symbols against OpenSSL 4.
+        exe.root_module.addLibraryPath(.{ .cwd_relative = "/usr/lib" });
         exe.root_module.addLibraryPath(b.path(EnginePaths.third_party ++ "/libs"));
         exe.root_module.linkSystemLibrary("SDL3", .{});
         exe.root_module.linkSystemLibrary("freetype", .{});
@@ -192,6 +209,38 @@ pub fn build(b: *std.Build) void {
         exe.root_module.linkSystemLibrary("dl", .{});
         exe.root_module.linkSystemLibrary("pthread", .{});
         if (vulkan) exe.root_module.linkSystemLibrary("vulkan", .{});
+        if (editor and fltk) {
+            // fltheme is installed system-wide by cmake --install (default
+            // prefix /usr/local). It is a static library, so its public
+            // dependencies (FLTK, cairo and X11) must be linked explicitly.
+            exe.root_module.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
+            exe.root_module.linkSystemLibrary("fltheme", .{});
+            exe.root_module.linkSystemLibrary("fltk_gl", .{});
+            exe.root_module.linkSystemLibrary("fltk", .{});
+            exe.root_module.linkSystemLibrary("cairo", .{});
+            exe.root_module.linkSystemLibrary("X11", .{});
+            exe.root_module.linkSystemLibrary("GL", .{});
+
+            // fltheme is built with the system libstdc++, while Zig compiles
+            // the engine against its bundled libc++. Keep fltheme's std::
+            // types behind a g++-compiled bridge (theme_bridge.cc) and link
+            // the system C++ runtime explicitly.
+            const bridge = b.addSystemCommand(&.{
+                "g++", "-std=c++17", "-fPIC", "-O2", "-DBONES_FLTK=1",
+                "-I", "engine/src",
+                "-c",
+            });
+            const cairo_cflags = b.run(&.{ "pkg-config", "--cflags-only-I", "cairo" });
+            var cairo_it = std.mem.tokenizeScalar(u8, cairo_cflags, ' ');
+            while (cairo_it.next()) |flag| bridge.addArg(flag);
+            bridge.addFileArg(b.path(EnginePaths.engine_src ++ "/editor_fltk/theme_bridge.cc"));
+            bridge.addArg("-o");
+            const bridge_object = bridge.addOutputFileArg("theme_bridge.o");
+            exe.root_module.addObjectFile(bridge_object);
+
+            const libstdcpp_path = std.mem.trim(u8, b.run(&.{ "g++", "-print-file-name=libstdc++.so.6" }), " \r\n\t");
+            exe.root_module.addObjectFile(.{ .cwd_relative = libstdcpp_path });
+        }
         exe.root_module.addRPathSpecial("$ORIGIN");
         b.installFile("third_party/libs/libassimp.so.5.4.3", "bin/libassimp.so.5");
     }
