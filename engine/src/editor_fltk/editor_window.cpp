@@ -9,7 +9,9 @@
 #include "editor_window.h"
 #include "theme_bridge.h"
 
+#include <algorithm>
 #include <memory>
+#include <string>
 
 #if defined(__LINUX__)
 #include <dlfcn.h>
@@ -25,7 +27,9 @@
 #include <FL/Fl_Double_Window.H>
 #include <FL/Fl_Gl_Window.H>
 #include <FL/Fl_Menu_Bar.H>
+#include <FL/Fl_Native_File_Chooser.H>
 #include <FL/fl_draw.H>
+#include <FL/fl_ask.H>
 #undef KeyCode
 #undef Font
 #undef Window
@@ -38,17 +42,22 @@
 #include <engine/ui/window.h>
 #include <engine/graphics/camera.h>
 #include <engine/graphics/graphics.h>
+#include <engine/asset_management/project_manager.h>
+#include <engine/scene_management/scene_manager.h>
 
 class EditorViewport;
 
 namespace
 {
 	constexpr int kMenuHeight = 30;
-	constexpr int kPanelWidth = 320;
+	constexpr int kViewportInset = 2;
 
 	Fl_Double_Window* g_root = nullptr;
 	EditorViewport* g_viewport = nullptr;
-	void* g_themePanel = nullptr;
+	Fl_Menu_Bar* g_menuBar = nullptr;
+	void* g_dock = nullptr;
+	int g_lastWidth = 0;
+	int g_lastHeight = 0;
 
 	[[nodiscard]] std::shared_ptr<Camera> FindEditorCamera()
 	{
@@ -62,6 +71,11 @@ namespace
 		}
 
 		return Graphics::usedCamera;
+	}
+
+	[[nodiscard]] std::shared_ptr<Camera> FindActiveCamera()
+	{
+		return FindEditorCamera();
 	}
 
 #if defined(__LINUX__)
@@ -220,7 +234,7 @@ public:
 		glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-		const std::shared_ptr<Camera> camera = FindEditorCamera();
+		const std::shared_ptr<Camera> camera = FindActiveCamera();
 		if (!camera)
 		{
 			return;
@@ -301,6 +315,43 @@ private:
 
 namespace
 {
+	void LayoutShell(int width, int height)
+	{
+		if (width <= 0 || height <= 0)
+		{
+			return;
+		}
+
+		if (g_menuBar)
+		{
+			g_menuBar->resize(0, 0, width, kMenuHeight);
+		}
+
+		if (g_dock)
+		{
+			bones_fltheme_dock_layout(g_dock, 0, kMenuHeight, width, height - kMenuHeight);
+
+			int centerX = 0;
+			int centerY = kMenuHeight;
+			int centerWidth = width;
+			int centerHeight = height - kMenuHeight;
+			bones_fltheme_dock_center(g_dock, &centerX, &centerY, &centerWidth, &centerHeight);
+			// Keep the splitter boundary outside the GL subwindow so Fl_Tile
+			// can receive the drag.
+			centerX += kViewportInset;
+			centerY += kViewportInset;
+			centerWidth = std::max(1, centerWidth - 2 * kViewportInset);
+			centerHeight = std::max(1, centerHeight - 2 * kViewportInset);
+			if (g_viewport)
+			{
+				g_viewport->resize(centerX, centerY, centerWidth, centerHeight);
+			}
+		}
+
+		g_lastWidth = width;
+		g_lastHeight = height;
+	}
+
 	class EditorRootWindow : public Fl_Double_Window
 	{
 	public:
@@ -312,18 +363,13 @@ namespace
 		void resize(int x, int y, int w, int h) override
 		{
 			Fl_Double_Window::resize(x, y, w, h);
-
-			if (m_menuBar)
-				m_menuBar->resize(0, 0, w, kMenuHeight);
-			if (g_viewport)
-				g_viewport->resize(0, kMenuHeight, w - kPanelWidth, h - kMenuHeight);
-			if (g_themePanel)
-				bones_fltheme_layout_panel(g_themePanel, w - kPanelWidth, kMenuHeight, kPanelWidth, h - kMenuHeight);
+			LayoutShell(w, h);
 		}
 
 		void SetMenuBar(Fl_Menu_Bar* menuBar)
 		{
 			m_menuBar = menuBar;
+			g_menuBar = menuBar;
 		}
 
 	private:
@@ -340,27 +386,113 @@ namespace
 		EditorWindow::ApplyTheme(static_cast<const char*>(data));
 	}
 
+	std::string ChooseDirectory(const char* title)
+	{
+		Fl_Native_File_Chooser chooser;
+		chooser.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+		chooser.title(title);
+		if (chooser.show() != 0 || !chooser.filename())
+		{
+			return std::string();
+		}
+
+		std::string path = chooser.filename();
+		if (!path.empty() && path.back() != '/' && path.back() != '\\')
+		{
+			path += '/';
+		}
+		return path;
+	}
+
+	void NewProjectCallback(Fl_Widget*, void*)
+	{
+		const char* name = fl_input("Project name:", "MyProject");
+		if (!name || name[0] == '\0')
+		{
+			return;
+		}
+
+		const std::string folder = ChooseDirectory("Choose the project folder");
+		if (folder.empty())
+		{
+			return;
+		}
+
+		if (ProjectManager::CreateProject(name, folder))
+		{
+			Debug::Print("-------- Project created --------", true);
+		}
+		else
+		{
+			Debug::PrintError("-------- Failed to create the project --------", true);
+		}
+		Window::UpdateWindowTitle();
+	}
+
+	void OpenProjectCallback(Fl_Widget*, void*)
+	{
+		const std::string folder = ChooseDirectory("Open a Bones project");
+		if (folder.empty())
+		{
+			return;
+		}
+
+		if (ProjectManager::LoadProject(folder) == ProjectLoadingErrors::Success)
+		{
+			Debug::Print("-------- Project loaded --------", true);
+		}
+		else
+		{
+			Debug::PrintError("-------- Failed to load the project --------", true);
+		}
+		Window::UpdateWindowTitle();
+	}
+
+	void SaveSceneCallback(Fl_Widget*, void*)
+	{
+		EditorWindow::SaveCurrentScene();
+	}
+
+	void ResetLayoutCallback(Fl_Widget*, void*)
+	{
+		bones_fltheme_dock_reset(g_dock);
+	}
+
 	void BuildLayout(EditorRootWindow* root)
 	{
 		const int width = root->w();
 		const int height = root->h();
 
 		Fl_Menu_Bar* menuBar = new Fl_Menu_Bar(0, 0, width, kMenuHeight);
+		menuBar->add("&File/&New Project...", FL_CTRL + 'n', NewProjectCallback);
+		menuBar->add("&File/&Open Project...", FL_CTRL + 'o', OpenProjectCallback);
+		menuBar->add("&File/&Save Scene", FL_CTRL + 's', SaveSceneCallback);
+		menuBar->add("&File/", 0, nullptr, nullptr, FL_MENU_DIVIDER);
 		menuBar->add("&File/&Quit", FL_CTRL + 'q', QuitCallback);
+		menuBar->add("&View/&Reset Layout", 0, ResetLayoutCallback);
+		menuBar->add("&View/", 0, nullptr, nullptr, FL_MENU_DIVIDER);
 		menuBar->add("&View/&Breeze Dark", 0, ThemeCallback, const_cast<char*>("breeze-dark"), FL_MENU_RADIO);
 		menuBar->add("&View/&Breeze Light", 0, ThemeCallback, const_cast<char*>("breeze-light"), FL_MENU_RADIO);
 		menuBar->add("&View/&Flat", 0, ThemeCallback, const_cast<char*>("flat"), FL_MENU_RADIO);
-		menuBar->add("&View/&Quit", 0, QuitCallback);
 		root->SetMenuBar(menuBar);
-
-		g_viewport = new EditorViewport(0, kMenuHeight, width - kPanelWidth, height - kMenuHeight);
 
 		// Closing the window must stop the engine loop, not just hide the shell.
 		root->callback([](Fl_Widget*, void*) { Engine::Quit(); });
 
-		// The panel is built by the libstdc++ bridge so fltheme's std:: types
-		// never cross the runtime boundary.
-		g_themePanel = bones_fltheme_build_panel(root, width - kPanelWidth, kMenuHeight, kPanelWidth, height - kMenuHeight);
+		// The dock and its themed panels live in the libstdc++ bridge so
+		// fltheme's std:: types never cross the runtime boundary.
+		g_dock = bones_fltheme_dock_create(root, 0, kMenuHeight, width, height - kMenuHeight);
+
+		int centerX = 0;
+		int centerY = kMenuHeight;
+		int centerWidth = width;
+		int centerHeight = height - kMenuHeight;
+		bones_fltheme_dock_center(g_dock, &centerX, &centerY, &centerWidth, &centerHeight);
+
+		g_viewport = new EditorViewport(centerX, centerY, centerWidth, centerHeight);
+		bones_fltheme_build_shell_panels(g_dock);
+
+		LayoutShell(width, height);
 
 		root->end();
 	}
@@ -403,7 +535,7 @@ void EditorWindow::Stop()
 
 	g_root = nullptr;
 	g_viewport = nullptr;
-	g_themePanel = nullptr;
+	g_dock = nullptr;
 }
 
 void EditorWindow::PollEvents()
@@ -426,6 +558,46 @@ void EditorWindow::Update()
 		return;
 	}
 
+	if (g_root->w() != g_lastWidth || g_root->h() != g_lastHeight)
+	{
+		LayoutShell(g_root->w(), g_root->h());
+	}
+
+	// Fl_Tile moves nested groups during a splitter drag without resizing their
+	// children. Reapply the ratios while the mouse is down and once on release.
+	static bool wasDraggingDock = false;
+	const bool draggingDock = Fl::pushed() != nullptr;
+	if (g_dock && (draggingDock || wasDraggingDock))
+	{
+		bones_fltheme_dock_layout(g_dock, 0, kMenuHeight, g_root->w(), g_root->h() - kMenuHeight);
+		if (!draggingDock && g_root)
+		{
+			g_root->redraw();
+		}
+	}
+	wasDraggingDock = draggingDock;
+
+	// Fl_Tile lets the user drag the pane borders; keep the GL viewport on the
+	// rectangle the dock reserves for it.
+	if (g_dock)
+	{
+		int centerX = 0;
+		int centerY = 0;
+		int centerWidth = 0;
+		int centerHeight = 0;
+		bones_fltheme_dock_center(g_dock, &centerX, &centerY, &centerWidth, &centerHeight);
+		centerX += kViewportInset;
+		centerY += kViewportInset;
+		centerWidth = std::max(1, centerWidth - 2 * kViewportInset);
+		centerHeight = std::max(1, centerHeight - 2 * kViewportInset);
+		if (centerWidth > 0 && centerHeight > 0
+			&& (g_viewport->x() != centerX || g_viewport->y() != centerY
+				|| g_viewport->w() != centerWidth || g_viewport->h() != centerHeight))
+		{
+			g_viewport->resize(centerX, centerY, centerWidth, centerHeight);
+		}
+	}
+
 	const int width = g_viewport->pixel_w();
 	const int height = g_viewport->pixel_h();
 	if (width <= 0 || height <= 0)
@@ -433,7 +605,7 @@ void EditorWindow::Update()
 		return;
 	}
 
-	const std::shared_ptr<Camera> camera = FindEditorCamera();
+	const std::shared_ptr<Camera> camera = FindActiveCamera();
 	if (camera)
 	{
 		camera->ChangeFrameBufferSize(Vector2Int(width, height));
@@ -485,6 +657,17 @@ void EditorWindow::ApplyTheme(const std::string& name)
 		bones_fltheme_apply(g_root);
 		g_root->redraw();
 	}
+}
+
+void EditorWindow::SaveCurrentScene()
+{
+	if (!ProjectManager::IsProjectLoaded())
+	{
+		return;
+	}
+
+	SceneManager::SaveScene(SaveSceneType::SaveSceneToFile);
+	Window::UpdateWindowTitle();
 }
 
 int EditorWindow::GetWidth()

@@ -52,6 +52,9 @@ public:
 	/** @brief Switch the fltheme theme by built-in name. */
 	static void ApplyTheme(const std::string& name);
 
+	/** @brief Save the opened scene to disk. */
+	static void SaveCurrentScene();
+
 	[[nodiscard]] static int GetWidth();
 	[[nodiscard]] static int GetHeight();
 	[[nodiscard]] static bool IsOpen();

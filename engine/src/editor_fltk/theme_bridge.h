@@ -19,6 +19,15 @@
 
 #if defined(BONES_FLTK)
 
+/** Dock areas, matching fltheme::Fl_Theme_Dock::Area. */
+enum BonesDockArea
+{
+	BONES_DOCK_LEFT_TOP = 0,
+	BONES_DOCK_LEFT_BOTTOM = 1,
+	BONES_DOCK_RIGHT = 2,
+	BONES_DOCK_BOTTOM = 3,
+};
+
 extern "C"
 {
 	/** @brief Install a built-in theme. Returns 1 on success. */
@@ -30,11 +39,23 @@ extern "C"
 	/** @brief Apply the current theme to an Fl_Widget tree (opaque pointer). */
 	void bones_fltheme_apply(void* widget);
 
-	/** @brief Build the demo side panel; returns the Fl_Group pointer. */
-	void* bones_fltheme_build_panel(void* parent, int x, int y, int width, int height);
+	/** @brief Create the dock layout; returns the Fl_Theme_Dock pointer. */
+	void* bones_fltheme_dock_create(void* parent, int x, int y, int width, int height);
 
-	/** @brief Relayout the demo side panel after the window resized. */
-	void bones_fltheme_layout_panel(void* panel, int x, int y, int width, int height);
+	/** @brief Add a widget as a tab in one of the dock areas. */
+	void bones_fltheme_dock_add_panel(void* dock, int area, void* content, const char* title);
+
+	/** @brief Rectangle reserved for the engine viewport. */
+	void bones_fltheme_dock_center(void* dock, int* x, int* y, int* width, int* height);
+
+	/** @brief Resize the dock after the editor window resized. */
+	void bones_fltheme_dock_layout(void* dock, int x, int y, int width, int height);
+
+	/** @brief Restore the default dock split ratios. */
+	void bones_fltheme_dock_reset(void* dock);
+
+	/** @brief Fill the dock with the M1 placeholder panels. */
+	void bones_fltheme_build_shell_panels(void* dock);
 }
 
 #endif

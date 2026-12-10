@@ -16,18 +16,12 @@
 #include <FL/Fl_Group.H>
 
 #include <fltheme/theme.h>
-#include <fltheme/widgets/Fl_Theme_Button.h>
-#include <fltheme/widgets/Fl_Theme_Input.h>
+#include <fltheme/widgets/Fl_Theme_Dock.h>
 
 namespace
 {
 	std::shared_ptr<fltheme::Theme> g_theme;
 	Fl_Widget* g_appliedRoot = nullptr;
-
-	Fl_Box* g_title = nullptr;
-	fltheme::Fl_Theme_Input* g_input = nullptr;
-	fltheme::Fl_Theme_Button* g_button = nullptr;
-	Fl_Box* g_hint = nullptr;
 
 	bool InstallTheme(const char* name)
 	{
@@ -46,6 +40,11 @@ namespace
 		fltheme::set_theme(theme);
 		theme->install();
 		return true;
+	}
+
+	fltheme::Fl_Theme_Dock* ToDock(void* dock)
+	{
+		return static_cast<fltheme::Fl_Theme_Dock*>(dock);
 	}
 }
 
@@ -79,58 +78,78 @@ extern "C"
 		}
 	}
 
-	void* bones_fltheme_build_panel(void* parent, int x, int y, int width, int height)
+	void* bones_fltheme_dock_create(void* parent, int x, int y, int width, int height)
 	{
-		Fl_Group* group = new Fl_Group(x, y, width, height);
-		group->box(FL_DOWN_BOX);
-
-		g_title = new Fl_Box(x + 12, y + 12, width - 24, 24, "Inspector");
-		g_title->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
-
-		g_input = new fltheme::Fl_Theme_Input(x + 12, y + 44, width - 24, 30);
-		g_input->value("Smoke Cube");
-
-		g_button = new fltheme::Fl_Theme_Button(x + 12, y + 86, width - 24, 30, "Apply");
-		g_button->default_button(true);
-
-		g_hint = new Fl_Box(x + 12, y + 132, width - 24, 70,
-			"FLTK + fltheme spike.\nHierarchy, file explorer and\nthe real inspector arrive in M2.");
-		g_hint->align(FL_ALIGN_TOP_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
-
-		group->end();
-
+		fltheme::Fl_Theme_Dock* dock = new fltheme::Fl_Theme_Dock(x, y, width, height);
 		if (parent)
 		{
-			static_cast<Fl_Group*>(parent)->add(group);
+			static_cast<Fl_Group*>(parent)->add(dock);
 		}
-
-		return group;
+		return dock;
 	}
 
-	void bones_fltheme_layout_panel(void* panel, int x, int y, int width, int height)
+	void bones_fltheme_dock_add_panel(void* dock, int area, void* content, const char* title)
 	{
-		Fl_Group* group = static_cast<Fl_Group*>(panel);
-		if (!group)
+		if (!dock || !content)
 		{
 			return;
 		}
 
-		group->resize(x, y, width, height);
-		if (g_title)
+		ToDock(dock)->add_panel(static_cast<fltheme::Fl_Theme_Dock::Area>(area),
+			static_cast<Fl_Widget*>(content), title ? title : "");
+	}
+
+	void bones_fltheme_dock_center(void* dock, int* x, int* y, int* width, int* height)
+	{
+		if (!dock || !x || !y || !width || !height)
 		{
-			g_title->resize(x + 12, y + 12, width - 24, 24);
+			return;
 		}
-		if (g_input)
+
+		ToDock(dock)->center_rect(*x, *y, *width, *height);
+	}
+
+	void bones_fltheme_dock_layout(void* dock, int x, int y, int width, int height)
+	{
+		if (!dock)
 		{
-			g_input->resize(x + 12, y + 44, width - 24, 30);
+			return;
 		}
-		if (g_button)
+
+		ToDock(dock)->resize(x, y, width, height);
+	}
+
+	void bones_fltheme_dock_reset(void* dock)
+	{
+		if (!dock)
 		{
-			g_button->resize(x + 12, y + 86, width - 24, 30);
+			return;
 		}
-		if (g_hint)
+
+		ToDock(dock)->set_split_sizes(0.22f, 0.24f, 0.24f, 0.55f);
+	}
+
+	void bones_fltheme_build_shell_panels(void* dock)
+	{
+		if (!dock)
 		{
-			g_hint->resize(x + 12, y + 132, width - 24, 70);
+			return;
 		}
+
+		Fl_Box* hierarchy = new Fl_Box(0, 0, 1, 1, "Hierarchy\n\nGameObjects and components\narrive in M2.");
+		hierarchy->align(FL_ALIGN_CENTER | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+		bones_fltheme_dock_add_panel(dock, BONES_DOCK_LEFT_TOP, hierarchy, "Hierarchy");
+
+		Fl_Box* explorer = new Fl_Box(0, 0, 1, 1, "File Explorer\n\nProject assets\narrive in M2.");
+		explorer->align(FL_ALIGN_CENTER | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+		bones_fltheme_dock_add_panel(dock, BONES_DOCK_LEFT_BOTTOM, explorer, "Files");
+
+		Fl_Box* inspector = new Fl_Box(0, 0, 1, 1, "Inspector\n\nReflection widgets\narrive in M2.");
+		inspector->align(FL_ALIGN_CENTER | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+		bones_fltheme_dock_add_panel(dock, BONES_DOCK_RIGHT, inspector, "Inspector");
+
+		Fl_Box* console = new Fl_Box(0, 0, 1, 1, "Console / Profiler\n\nLog and timings arrive in M4.");
+		console->align(FL_ALIGN_CENTER | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+		bones_fltheme_dock_add_panel(dock, BONES_DOCK_BOTTOM, console, "Console");
 	}
 }
