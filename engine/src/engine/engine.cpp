@@ -659,7 +659,7 @@ void Engine::Loop()
 						Debug::Print(s_engineArgs.sceneSmoke
 							? "-------- Scene smoke test scene drawn --------"
 							: "-------- FLTK demo scene drawn --------", true);
-						if (!ValidateSceneSmokeFrame())
+						if (s_engineArgs.sceneSmoke && !ValidateSceneSmokeFrame())
 						{
 							s_isRunning = false;
 						}
