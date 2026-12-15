@@ -110,6 +110,14 @@ public:
 	}
 
 	/**
+	* @brief Get the event called when the game state changes
+	*/
+	[[nodiscard]] static inline Event<>& GetOnGameStateChangedEvent()
+	{
+		return s_OnGameStateChangedEvent;
+	}
+
+	/**
 	* Get a weak pointer to the last updated component (only for debug)
 	*/
 	[[nodiscard]] static const std::weak_ptr<Component>& GetLastUpdatedComponent()
@@ -121,6 +129,7 @@ private:
 	static std::weak_ptr<Component> s_lastUpdatedComponent;
 
 	static Event<> s_OnPlayEvent;
+	static Event<> s_OnGameStateChangedEvent;
 
 	static GameState s_gameState;
 

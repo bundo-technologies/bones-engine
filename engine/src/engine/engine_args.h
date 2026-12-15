@@ -24,4 +24,5 @@ public:
 	bool runningOnDevKit = false;
 	bool sceneSmoke = false;
 	bool qtDemo = false;
+	bool unitTests = false;
 };

@@ -63,6 +63,7 @@ std::shared_ptr <BottomBarMenu> Editor::s_bottomBar = nullptr;
 
 std::vector <std::weak_ptr<GameObject>> Editor::s_selectedGameObjects;
 std::shared_ptr<FileReference> Editor::s_selectedFileReference = nullptr;
+Event<> Editor::s_onSelectionChangedEvent;
 
 std::shared_ptr <MeshData> Editor::s_rightArrow = nullptr;
 std::shared_ptr <MeshData> Editor::s_upArrow = nullptr;
@@ -342,9 +343,16 @@ void Editor::Update()
 
 		if (InputSystem::GetKeyDown(KeyCode::DEL))
 		{
+			bool canDeleteSelectedGameObjects = false;
+#if defined(BONES_QT)
+			// The ImGui menus are not drawn in the Qt editor, so they never get the focus
+			canDeleteSelectedGameObjects = !s_selectedGameObjects.empty();
+#else
 			const std::shared_ptr<SceneMenu> sceneMenu = Editor::GetMenu<SceneMenu>();
 			const std::shared_ptr<HierarchyMenu> hierarchy = Editor::GetMenu<HierarchyMenu>();
-			if ((sceneMenu && sceneMenu->IsFocused()) || (hierarchy && hierarchy->IsFocused()))
+			canDeleteSelectedGameObjects = (sceneMenu && sceneMenu->IsFocused()) || (hierarchy && hierarchy->IsFocused());
+#endif
+			if (canDeleteSelectedGameObjects)
 			{
 				// Only delete the top-most selected GameObjects, deleting a child with its parent would recreate the child twice on undo (with the same ids)
 				std::vector<std::shared_ptr<GameObject>> selectedGameObjectsToCheck;
@@ -358,7 +366,7 @@ void Editor::Update()
 					auto command = std::make_shared<InspectorDeleteGameObjectCommand>(*gameObjectToDelete);
 					CommandManager::AddCommandAndExecute(command);
 				}
-				s_selectedGameObjects.clear();
+				ClearSelectedGameObjects();
 			}
 		}
 
@@ -611,6 +619,7 @@ void Editor::SetSelectedFileReference(const std::shared_ptr<FileReference>& file
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
+	const bool changed = s_selectedFileReference != fileReference;
 	s_selectedFileReference = fileReference;
 	std::shared_ptr<InspectorMenu> inspector = Editor::GetMenu<InspectorMenu>();
 	if (inspector)
@@ -618,6 +627,9 @@ void Editor::SetSelectedFileReference(const std::shared_ptr<FileReference>& file
 
 	if (fileReference)
 		SetSelectedGameObject(nullptr);
+
+	if (changed)
+		s_onSelectionChangedEvent.Trigger();
 }
 
 std::shared_ptr<FileReference> Editor::GetSelectedFileReference()
@@ -638,11 +650,15 @@ void Editor::SetSelectedGameObject(const std::shared_ptr<GameObject>& newSelecte
 
 	newSelected->m_isSelected = true;
 	s_selectedGameObjects.push_back(newSelected);
+	s_onSelectionChangedEvent.Trigger();
 }
 
 void Editor::ClearSelectedGameObjects()
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	if (s_selectedGameObjects.empty())
+		return;
 
 	for (std::weak_ptr<GameObject>& currentGameObject : s_selectedGameObjects)
 	{
@@ -650,6 +666,7 @@ void Editor::ClearSelectedGameObjects()
 			currentGameObject.lock()->m_isSelected = false;
 	}
 	s_selectedGameObjects.clear();
+	s_onSelectionChangedEvent.Trigger();
 }
 
 void Editor::AddSelectedGameObject(const std::shared_ptr<GameObject>& gameObjectToAdd)
@@ -671,11 +688,13 @@ void Editor::AddSelectedGameObject(const std::shared_ptr<GameObject>& gameObject
 	{
 		gameObjectToAdd->m_isSelected = true;
 		s_selectedGameObjects.push_back(gameObjectToAdd);
+		s_onSelectionChangedEvent.Trigger();
 	}
 	else 
 	{
 		gameObjectToAdd->m_isSelected = false;
 		s_selectedGameObjects.erase(s_selectedGameObjects.begin() + foundAt);
+		s_onSelectionChangedEvent.Trigger();
 	}
 }
 
@@ -692,6 +711,7 @@ void Editor::RemoveSelectedGameObject(const std::shared_ptr<GameObject>& gameObj
 		{
 			gameObjectToRemove->m_isSelected = false;
 			s_selectedGameObjects.erase(s_selectedGameObjects.begin() + i);
+			s_onSelectionChangedEvent.Trigger();
 			break;
 		}
 	}
@@ -717,6 +737,11 @@ bool Editor::IsInSelectedGameObjects(const std::shared_ptr<GameObject>& gameObje
 const std::vector<std::weak_ptr<GameObject>>& Editor::GetSelectedGameObjects()
 {
 	return s_selectedGameObjects;
+}
+
+Event<>& Editor::GetOnSelectionChangedEvent()
+{
+	return s_onSelectionChangedEvent;
 }
 
 void Editor::SetCurrentProjectDirectory(const std::shared_ptr <ProjectDirectory>& dir)

@@ -34,6 +34,7 @@ std::vector<std::weak_ptr<GameObject>> GameplayManager::gameObjectsToDestroy;
 std::vector<std::shared_ptr<Component>> GameplayManager::componentsToDestroy;
 std::weak_ptr<Component> GameplayManager::s_lastUpdatedComponent;
 Event<> GameplayManager::s_OnPlayEvent;
+Event<> GameplayManager::s_OnGameStateChangedEvent;
 
 GameState GameplayManager::s_gameState = GameState::Stopped;
 
@@ -41,6 +42,8 @@ std::unordered_map<size_t, std::unique_ptr<BaseComponentList>> ComponentManager:
 
 void GameplayManager::Stop()
 {
+	const GameState previousState = s_gameState;
+
 	s_lastUpdatedComponent.reset();
 	componentsToDestroy.clear();
 	gameObjectsToDestroy.clear();
@@ -56,6 +59,9 @@ void GameplayManager::Stop()
 	componentsInitListDirty = true;
 	s_gameState = GameState::Stopped;
 	s_OnPlayEvent.UnbindAll();;
+
+	if (previousState != s_gameState)
+		s_OnGameStateChangedEvent.Trigger();
 }
 
 void GameplayManager::AddGameObject(const std::shared_ptr<GameObject>& gameObject)
@@ -84,6 +90,8 @@ const std::vector<std::shared_ptr<GameObject>>& GameplayManager::GetGameObjects(
 void GameplayManager::SetGameState(GameState newGameState, bool restoreScene)
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	const GameState previousState = s_gameState;
 
 #if defined(EDITOR)
 	if (newGameState == GameState::Playing && s_gameState == GameState::Stopped) // Start game
@@ -125,6 +133,9 @@ void GameplayManager::SetGameState(GameState newGameState, bool restoreScene)
 #else
 	s_gameState = newGameState;
 #endif
+
+	if (previousState != s_gameState)
+		s_OnGameStateChangedEvent.Trigger();
 }
 
 void GameplayManager::UpdateComponents()

@@ -84,6 +84,13 @@ public:
 	static void DeleteAllDrawables();
 
 	/**
+	* @brief Number of drawables currently registered for rendering.
+	*
+	* Diagnostic helper for the editor and the automated smoke test.
+	*/
+	[[nodiscard]] static int GetDrawablesCount();
+
+	/**
 	* @brief Add a drawable
 	* @param drawableToAdd Drawable to add
 	*/

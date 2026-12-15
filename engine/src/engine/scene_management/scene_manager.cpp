@@ -49,6 +49,8 @@ ordered_json savedSceneDataHotReloading;
 ordered_json savedSceneUsedFileListDataHotReloading;
 
 bool SceneManager::s_sceneModified = false;
+Event<> SceneManager::s_onSceneChangedEvent;
+static bool s_isLoadingScene = false;
 
 std::unordered_map<uint64_t, uint64_t> SceneManager::idRedirection;
 std::vector<std::shared_ptr<GameObject>> SceneManager::tempGameobjects;
@@ -64,6 +66,11 @@ void SceneManager::SetIsSceneDirty(bool value)
 		s_sceneModified = value;
 		Window::UpdateWindowTitle();
 	}
+}
+
+Event<>& SceneManager::GetOnSceneChangedEvent()
+{
+	return s_onSceneChangedEvent;
 }
 
 nlohmann::ordered_json SceneManager::GameObjectToJson(GameObject& gameObject, std::set<uint64_t>& uniqueIds)
@@ -649,6 +656,15 @@ void SceneManager::LoadSceneInternal(const ordered_json& jsonData, const ordered
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
+	// Do not notify the UI in the middle of a load: ClearScene() is called below
+	// and the scene is inconsistent until the end of this function.
+	struct SceneLoadingGuard
+	{
+		const bool wasLoading = s_isLoadingScene;
+		SceneLoadingGuard() { s_isLoadingScene = true; }
+		~SceneLoadingGuard() { s_isLoadingScene = wasLoading; }
+	} sceneLoadingGuard;
+
 	// Automaticaly start the game if built in engine mode
 #if !defined(EDITOR)
 	GameplayManager::SetGameState(GameState::Starting, true);
@@ -711,6 +727,8 @@ void SceneManager::LoadSceneInternal(const ordered_json& jsonData, const ordered
 		GameplayManager::SetGameState(GameState::Playing, true);
 	}
 	//#endif
+
+	s_onSceneChangedEvent.Trigger();
 }
 
 void SceneManager::LoadSceneInternal(std::shared_ptr<Scene> scene, DialogMode dialogMode)
@@ -810,6 +828,9 @@ void SceneManager::ClearScene()
 	Editor::SetSelectedGameObject(nullptr);
 #endif
 	Window::UpdateWindowTitle();
+
+	if (!s_isLoadingScene)
+		s_onSceneChangedEvent.Trigger();
 }
 
 void SceneManager::CreateEmptyScene()

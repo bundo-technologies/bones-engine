@@ -13,6 +13,8 @@
 #include <vector>
 #include <memory>
 
+#include <engine/event_system/event_system.h>
+
 class Command;
 
 /**
@@ -47,6 +49,21 @@ public:
 	*/
 	static void Redo();
 
+	/**
+	* @brief Get the event called when the command history changes
+	*/
+	[[nodiscard]] static Event<>& GetOnHistoryChangedEvent();
+
+	/**
+	* @brief Check if a command can be undone
+	*/
+	[[nodiscard]] static bool CanUndo();
+
+	/**
+	* @brief Check if a command can be redone
+	*/
+	[[nodiscard]] static bool CanRedo();
+
 private:
 	static void AddCommand(std::shared_ptr<Command> command);
 
@@ -56,5 +73,6 @@ private:
 	static int s_currentCommand;
 	// Command history
 	static std::vector<std::shared_ptr<Command>> s_commands;
+	static Event<> s_onHistoryChangedEvent;
 };
 

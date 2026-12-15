@@ -74,6 +74,7 @@ std::shared_ptr<Directory> ProjectManager::s_publicEngineAssetsDirectoryBase = n
 std::shared_ptr<Directory> ProjectManager::s_additionalAssetDirectoryBase = nullptr;
 Event<> ProjectManager::s_projectLoadedEvent;
 Event<> ProjectManager::s_projectUnloadedEvent;
+Event<> ProjectManager::s_projectDirectoryChangedEvent;
 FileDataBase ProjectManager::s_fileDataBase;
 
 int ProjectManager::s_loadedFilesCount = 0;
@@ -349,6 +350,7 @@ void ProjectManager::RefreshProjectDirectory()
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
 	FindAllProjectFiles();
+	s_projectDirectoryChangedEvent.Trigger();
 }
 
 void ProjectManager::FillProjectDirectory(ProjectDirectory& _projectDirectory)
@@ -640,6 +642,8 @@ ProjectLoadingErrors ProjectManager::LoadProject(const std::string& projectPathT
 	Editor::s_currentMenu = MenuGroup::Menu_Editor;
 #endif
 	Debug::Print("Project loaded", true);
+
+	s_projectDirectoryChangedEvent.Trigger();
 
 	return ProjectLoadingErrors::Success;
 }

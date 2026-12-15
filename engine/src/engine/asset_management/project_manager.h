@@ -341,6 +341,14 @@ public:
 	}
 
 	/**
+	* Get the event that is called when the project directory content changed
+	*/
+	[[nodiscard]] static inline Event<>& GetOnProjectDirectoryChangedEvent()
+	{
+		return s_projectDirectoryChangedEvent;
+	}
+
+	/**
 	* @brief Create Visual Studio Code settings file
 	*/
 	static void CreateVisualStudioSettings(bool forceCreation);
@@ -422,6 +430,7 @@ private:
 
 	static Event<> s_projectLoadedEvent;
 	static Event<> s_projectUnloadedEvent;
+	static Event<> s_projectDirectoryChangedEvent;
 	static int s_loadedFilesCount;
 	static int s_totalFilesCount;
 };

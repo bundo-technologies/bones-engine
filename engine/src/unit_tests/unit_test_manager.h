@@ -84,8 +84,14 @@ private:
 class UnitTestManager
 {
 public:
-	static void StartAllTests();
-	static void TryTest(UnitTest& RegisterEnumStringsMap);
+	/** @brief Run every unit test and return true when all of them passed. */
+	static bool StartAllTests();
+
+	/** @brief Run one test, print its result and return true when it passed. */
+	static bool TryTest(UnitTest& test);
+
+	/** @brief Number of tests that failed during the last StartAllTests call. */
+	[[nodiscard]] static int GetFailedCount();
 };
 
 using TestResult = bool;

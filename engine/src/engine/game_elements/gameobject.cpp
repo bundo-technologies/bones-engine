@@ -105,6 +105,16 @@ void GameObject::Setup()
 
 #pragma endregion
 
+std::shared_ptr<Component> GameObject::GetComponent(int index) const
+{
+	XASSERT(index >= 0 && index < m_componentCount, "[GameObject::GetComponent] Invalid component index");
+
+	if (index < 0 || index >= m_componentCount)
+		return nullptr;
+
+	return m_components[index];
+}
+
 void GameObject::RemoveComponent(const std::shared_ptr<Component>& component)
 {
 	XASSERT(component != nullptr, "[GameObject::RemoveComponent] component is nullptr");

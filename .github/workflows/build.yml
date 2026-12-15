@@ -29,7 +29,25 @@ jobs:
           ./bones_editor --version | tee version.txt
           grep -q 'Bones Engine 0.01' version.txt
 
-      - name: Run unit tests and scene smoke test
+      - name: Run the unit tests
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          QT_QPA_PLATFORM: "xcb"
+          BONES_REQUIRE_VULKAN: "1"
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+        run: |
+          cd zig-out/bin
+          if ! xvfb-run -a -s "-screen 0 1600x900x24" stdbuf -oL -eL ./bones_editor --unit-tests > unit-tests.log 2>&1; then
+            sed -i 's/\x1b\[[0-9;]*m//g' unit-tests.log
+            tail -80 unit-tests.log
+            exit 1
+          fi
+          tail -5 unit-tests.log
+
+      - name: Run the scene smoke test
+        shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           QT_QPA_PLATFORM: "xcb"
@@ -39,9 +57,14 @@ jobs:
         run: |
           cd zig-out/bin
           rm -rf /tmp/bones_scene_smoke
-          timeout 60 xvfb-run -a stdbuf -oL -eL ./bones_editor --scene-smoke > editor.log 2>&1 || true
+          status=0
+          timeout 90 xvfb-run -a -s "-screen 0 1600x900x24" stdbuf -oL -eL ./bones_editor --scene-smoke > editor.log 2>&1 || status=$?
           sed -i 's/\x1b\[[0-9;]*m//g' editor.log
           tail -40 editor.log
+          if [ "$status" -ne 0 ]; then
+            echo "bones_editor --scene-smoke exited with code $status"
+            exit 1
+          fi
           grep -q 'Unit Tests finished!' editor.log || { echo "Engine did not finish the unit tests"; exit 1; }
           grep -q 'Engine fully initiated' editor.log || { echo "Engine failed to init"; exit 1; }
           grep -q 'Renderer Contract (Vulkan) Test Passed' editor.log || { echo "Vulkan renderer contract test did not run"; exit 1; }
@@ -49,8 +72,18 @@ jobs:
           grep -q 'Scene smoke test scene drawn' editor.log || { echo "Scene smoke test did not draw the scene"; exit 1; }
           grep -q 'Scene smoke test passed' editor.log || { echo "Scene smoke test did not pass"; exit 1; }
           grep -q 'Game loop ended' editor.log || { echo "Scene smoke test did not shut down cleanly"; exit 1; }
-          if grep -q 'Test:$' editor.log; then echo "Unit test failure"; exit 1; fi
+          if grep -q -E 'Test Failed|Test:$' editor.log; then echo "Unit test failure"; exit 1; fi
           if grep -q 'Cannot link the shader' editor.log; then echo "Shader compilation failure"; exit 1; fi
+
+      - name: Upload the editor logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-logs
+          path: |
+            zig-out/bin/editor.log
+            zig-out/bin/unit-tests.log
+          if-no-files-found: ignore
 
       - name: Build the runtime without the editor
         run: zig build -Deditor=false -Dgame-source=tests/runtime_game -Dvulkan=false
@@ -60,6 +93,21 @@ jobs:
           cd zig-out/bin
           ./bones_runtime --version | tee runtime-version.txt
           grep -q 'Bones Engine 0.01' runtime-version.txt
+
+  linux-legacy-check:
+    name: Linux legacy editor check (ImGui)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install toolchain and dependencies
+        run: pacman -Syu --noconfirm git zig gcc pkgconf sdl3 freetype2 assimp curl openssl mesa libglvnd vulkan-headers vulkan-icd-loader
+
+      - uses: actions/checkout@v4
+
+      # Compile-only: validates the -Dqt=false sources without needing Qt.
+      # ReleaseFast is not checked separately to keep CI time down.
+      - name: Compile-check the legacy ImGui editor
+        run: zig build check -Dqt=false
 
   windows:
     name: Windows (Zig/MinGW)
@@ -74,6 +122,7 @@ jobs:
       # The vendored libraries are MSVC archives. Zig links them through its
       # MinGW target; msvc_compat.c and the vendored bcrypt import library
       # supply the few MSVC runtime symbols the archives expect.
+      # Qt6 is not wired on Windows yet, so the editor builds with ImGui.
       - name: Build the editor
         run: zig build -Dtarget=x86_64-windows-gnu
 

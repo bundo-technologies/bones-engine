@@ -8,18 +8,27 @@
 
 #include "qt_editor.h"
 
+#include "console_panel.h"
+#include "file_explorer_panel.h"
+#include "hierarchy_panel.h"
+#include "inspector_panel.h"
+
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 
 #include <glad/gl.h>
 
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
 #include <QByteArray>
 #include <QCloseEvent>
 #include <QColor>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
@@ -35,8 +44,10 @@
 #include <QOpenGLContext>
 #include <QOpenGLWidget>
 #include <QPalette>
+#include <QPlainTextEdit>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
+#include <QTextEdit>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -58,6 +69,7 @@ namespace
 	char g_qtArg0[] = "bones_editor";
 	char* g_qtArgv[] = { g_qtArg0, nullptr };
 	bool g_glLoaded = false;
+	bool g_viewportPainted = false;
 
 	class QtEditorViewport;
 	class QtEditorWindow;
@@ -164,9 +176,40 @@ namespace
 		InputSystem::FeedKey(KeyCode::LEFT_ALT, (modifiers & Qt::AltModifier) != 0);
 	}
 
+	bool IsTextEditingWidget(QWidget* widget)
+	{
+		if (!widget)
+		{
+			return false;
+		}
+		if (qobject_cast<QLineEdit*>(widget) || qobject_cast<QAbstractSpinBox*>(widget)
+			|| qobject_cast<QTextEdit*>(widget) || qobject_cast<QPlainTextEdit*>(widget))
+		{
+			return true;
+		}
+		if (QComboBox* comboBox = qobject_cast<QComboBox*>(widget))
+		{
+			return comboBox->isEditable();
+		}
+		return false;
+	}
+
 	class QtInputFilter : public QObject
 	{
 	public:
+		QtInputFilter()
+		{
+			// When the focus moves to a text widget, release the keys the engine
+			// still thinks are held (they were pressed in the viewport).
+			QObject::connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now)
+				{
+					if (IsTextEditingWidget(now))
+					{
+						ReleaseFedKeys();
+					}
+				});
+		}
+
 		bool eventFilter(QObject* watched, QEvent* event) override
 		{
 			(void)watched;
@@ -177,15 +220,71 @@ namespace
 
 			const bool pressed = event->type() == QEvent::KeyPress;
 			QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
-			FeedModifiers(keyEvent);
 
+			// Text widgets handle their own keys (including undo/redo), and menus
+			// or modal dialogs must not drive the scene shortcuts while open.
+			const bool engineKeyboardBlocked = IsTextEditingWidget(QApplication::focusWidget())
+				|| QApplication::activePopupWidget() != nullptr
+				|| QApplication::activeModalWidget() != nullptr;
+
+			if (engineKeyboardBlocked)
+			{
+				// Presses are not fed to the engine; releases are forwarded only
+				// for keys pressed before the focus moved here, so the engine does
+				// not keep a key stuck.
+				if (pressed)
+				{
+					ReleaseFedKeys();
+					return false;
+				}
+
+				if (keyEvent->key() == Qt::Key_Shift || keyEvent->key() == Qt::Key_Control || keyEvent->key() == Qt::Key_Alt)
+				{
+					FeedModifiers(keyEvent);
+				}
+				if (m_fedKeys.erase(keyEvent->key()) > 0)
+				{
+					const KeyCode keyCode = MapQtKey(keyEvent->key());
+					if (keyCode != KeyCode::EMPTY)
+					{
+						InputSystem::FeedKey(keyCode, false);
+					}
+				}
+				return false;
+			}
+
+			FeedModifiers(keyEvent);
 			const KeyCode keyCode = MapQtKey(keyEvent->key());
 			if (keyCode != KeyCode::EMPTY)
 			{
 				InputSystem::FeedKey(keyCode, pressed);
+				if (pressed)
+				{
+					m_fedKeys.insert(keyEvent->key());
+				}
+				else
+				{
+					m_fedKeys.erase(keyEvent->key());
+				}
 			}
 			return false;
 		}
+
+	private:
+		void ReleaseFedKeys()
+		{
+			for (int key : m_fedKeys)
+			{
+				const KeyCode keyCode = MapQtKey(key);
+				if (keyCode != KeyCode::EMPTY)
+				{
+					InputSystem::FeedKey(keyCode, false);
+				}
+			}
+			m_fedKeys.clear();
+		}
+
+		std::set<int> m_fedKeys;
 	};
 
 	class QtEditorViewport : public QOpenGLWidget
@@ -218,6 +317,8 @@ namespace
 				return;
 			}
 
+			g_viewportPainted = true;
+
 			const qreal ratio = devicePixelRatioF();
 			const int pixelWidth = std::max(1, static_cast<int>(width() * ratio));
 			const int pixelHeight = std::max(1, static_cast<int>(height() * ratio));
@@ -236,7 +337,9 @@ namespace
 				return;
 			}
 
-			const unsigned int frameBufferId = camera->GetFrameBufferId();
+			// Blit the single-sample resolved target: the MSAA target can only be
+			// resolved at matching size and cannot be scaled into the widget.
+			const unsigned int frameBufferId = camera->GetResolveFrameBufferId();
 			const int cameraWidth = camera->GetWidth();
 			const int cameraHeight = camera->GetHeight();
 			if (frameBufferId == 0 || cameraWidth <= 0 || cameraHeight <= 0)
@@ -306,13 +409,13 @@ namespace
 			m_viewport = new QtEditorViewport(this);
 			setCentralWidget(m_viewport);
 
-			m_hierarchy = MakeDock("Hierarchy", "GameObjects and components\narrive in M2.");
+			m_hierarchy = MakeDock("Hierarchy", new HierarchyPanel(this));
 			addDockWidget(Qt::LeftDockWidgetArea, m_hierarchy);
-			m_files = MakeDock("Files", "Project assets\narrive in M2.");
+			m_files = MakeDock("Files", new FileExplorerPanel(this));
 			splitDockWidget(m_hierarchy, m_files, Qt::Vertical);
-			m_inspector = MakeDock("Inspector", "Reflection widgets\narrive in M2.");
+			m_inspector = MakeDock("Inspector", new InspectorPanel(this));
 			addDockWidget(Qt::RightDockWidgetArea, m_inspector);
-			m_console = MakeDock("Console", "Log and timings\narrive in M4.");
+			m_console = MakeDock("Console", new ConsolePanel(this));
 			addDockWidget(Qt::BottomDockWidgetArea, m_console);
 
 			BuildMenus();
@@ -343,19 +446,13 @@ namespace
 		}
 
 	private:
-		QDockWidget* MakeDock(const QString& title, const QString& text)
+		QDockWidget* MakeDock(const QString& title, QWidget* content)
 		{
 			QDockWidget* dock = new QDockWidget(title, this);
 			dock->setObjectName(title);
 			dock->setAllowedAreas(Qt::AllDockWidgetAreas);
 			dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
-
-			QLabel* label = new QLabel(text, dock);
-			label->setAlignment(Qt::AlignCenter);
-			label->setWordWrap(true);
-			label->setMargin(12);
-			dock->setWidget(label);
-
+			dock->setWidget(content);
 			return dock;
 		}
 
@@ -515,6 +612,9 @@ int QtEditor::Init()
 	format.setSamples(0);
 	QSurfaceFormat::setDefaultFormat(format);
 
+	// Shared GL resources: the viewport context and any future texture preview
+	// widget must see the same textures.
+	QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 	g_app = new QApplication(g_qtArgc, g_qtArgv);
 	ApplyDarkPalette();
 
@@ -558,6 +658,7 @@ void QtEditor::Stop()
 	delete g_app;
 	g_app = nullptr;
 	g_glLoaded = false;
+	g_viewportPainted = false;
 }
 
 void QtEditor::PollEvents()
@@ -588,8 +689,12 @@ void QtEditor::Update()
 	g_viewport->makeCurrent();
 
 	// Qt paints in the same context and can leave its own VAO/program/texture
-	// bound; drop the legacy renderer's caches before the engine draws.
-	Engine::GetRenderer().ResetStateCache();
+	// bound; drop the legacy renderer's caches once after a viewport paint.
+	if (g_viewportPainted)
+	{
+		g_viewportPainted = false;
+		Engine::GetRenderer().ResetStateCache();
+	}
 
 	const qreal ratio = g_viewport->devicePixelRatioF();
 	const int width = std::max(1, static_cast<int>(g_viewport->width() * ratio));

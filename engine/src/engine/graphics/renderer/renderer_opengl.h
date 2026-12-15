@@ -82,6 +82,7 @@ public:
 private:
 	void ApplyTextureFilters(const Texture& texture);
 	void EnsureLineResources();
+	void ReleaseLineResources();
 	[[nodiscard]] unsigned int CreateVertexArray();
 	void BindVertexArray(unsigned int bufferId);
 	void DeleteVertexArray(unsigned int bufferId);
@@ -103,6 +104,11 @@ private:
 	std::unique_ptr<bones::rhi::Device> m_rhiDevice;
 
 	RenderingSettings lastSettings;
+	// Set by ResetStateCache(): the next draw must apply every setting because
+	// lastSettings no longer describes the current GL state.
+	bool m_forceApplyState = true;
+	// A core profile rejects the legacy fixed-function calls with GL_INVALID_ENUM.
+	bool m_isCoreProfile = false;
 	unsigned int usedTexture = 0;
 	unsigned int lastUsedColor = 0x00000000;
 	unsigned int lastUsedColor2 = 0xFFFFFFFF;

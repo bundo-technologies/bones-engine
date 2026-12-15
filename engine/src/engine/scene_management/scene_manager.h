@@ -11,6 +11,7 @@
 #include <json.hpp>
 
 #include <engine/api.h>
+#include <engine/event_system/event_system.h>
 
 class Scene;
 class Component;
@@ -60,6 +61,11 @@ public:
 	 */
 	API static void SetIsSceneDirty(bool value);
 #endif
+
+	/**
+	* @brief Get the event called when the scene content has changed (cleared or loaded)
+	*/
+	[[nodiscard]] API static Event<>& GetOnSceneChangedEvent();
 
 
 private:
@@ -163,6 +169,7 @@ private:
 	static std::shared_ptr<Scene> s_nextSceneToLoad;
 	static std::shared_ptr<Scene> s_openedScene;
 	static bool s_sceneModified;
+	static Event<> s_onSceneChangedEvent;
 	static constexpr int s_sceneVersion = 1;
 };
 

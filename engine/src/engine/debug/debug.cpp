@@ -180,6 +180,17 @@ void Debug::ClearDebugLogs()
 	debugMutex->Unlock();
 }
 
+std::vector<DebugHistory> Debug::GetDebugHistory()
+{
+	if (debugMutex == nullptr)
+		return s_debugMessageHistory;
+
+	debugMutex->Lock();
+	const std::vector<DebugHistory> history = s_debugMessageHistory;
+	debugMutex->Unlock();
+	return history;
+}
+
 void Debug::AddMessageInHistory(const std::string& message, DebugType messageType)
 {
 #if defined(EDITOR)

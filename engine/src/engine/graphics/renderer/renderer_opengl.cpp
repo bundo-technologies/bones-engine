@@ -37,6 +37,17 @@
 #include <engine/tools/internal_math.h>
 #include <engine/graphics/texture/texture_default.h>
 
+namespace
+{
+	// GL_QUADS does not exist in a core profile: quad submeshes are uploaded as
+	// two triangles per quad, so the GPU index count differs from the CPU one.
+	uint32_t GetGpuIndexCount(const MeshData::SubMesh& subMesh)
+	{
+		if (subMesh.m_isQuad && subMesh.m_index_count % 4 == 0)
+			return (subMesh.m_index_count / 4) * 6;
+		return subMesh.m_index_count;
+	}
+}
 
 RendererOpengl::RendererOpengl()
 {
@@ -113,27 +124,39 @@ void RendererOpengl::Setup()
 	Debug::Print("[Renderer] " + m_capabilities.apiName + " | " + m_capabilities.deviceName + " | " + m_capabilities.apiVersion
 		+ " | max texture: " + std::to_string(m_capabilities.maxTextureSize), true);
 
+	// The legacy fixed-function entry points below only exist in a
+	// compatibility profile. In a core profile they raise GL_INVALID_ENUM
+	// (1280) and change nothing, so skip them there.
+	GLint profileMask = 0;
+	glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profileMask);
+	m_isCoreProfile = (profileMask & GL_CONTEXT_CORE_PROFILE_BIT) != 0;
+
 	// TODO: this part needs to be improved
-	glEnable(GL_NORMALIZE);
+	if (!m_isCoreProfile)
+	{
+		glEnable(GL_NORMALIZE);
+		glEnable(GL_TEXTURE_2D);
+		glDisable(GL_ALPHA_TEST);
+		glEnable(GL_COLOR_MATERIAL);
+		glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+	}
 
 	glDepthFunc(GL_LESS);
 	glEnable(GL_CULL_FACE);
 	glFrontFace(GL_CCW);
-	glEnable(GL_TEXTURE_2D);
 	glEnable(GL_DEPTH_TEST);
 	glDisable(GL_BLEND);
-	glDisable(GL_ALPHA_TEST);
-
-	glEnable(GL_COLOR_MATERIAL);
-	glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 
 #if defined(_WIN32) || defined(_WIN64) || defined (__LINUX__)
 	glEnable(GL_MULTISAMPLE);
 #endif
 
 	// Disable ambient light
-	GLfloat globalAmbient[] = { 0.0f, 0.0f, 0.0f, 1.0f };
-	glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmbient);
+	if (!m_isCoreProfile)
+	{
+		GLfloat globalAmbient[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmbient);
+	}
 
 	lastSettings.invertFaces = false;
 	lastSettings.renderingMode = MaterialRenderingMode::Opaque;
@@ -145,6 +168,7 @@ void RendererOpengl::Setup()
 
 void RendererOpengl::Stop()
 {
+	ReleaseLineResources();
 	m_rhiDevice.reset();
 }
 
@@ -229,14 +253,43 @@ void RendererOpengl::EnsureLineResources()
 	lastUsedVAO = 0;
 }
 
+void RendererOpengl::ReleaseLineResources()
+{
+	if (m_lineVBO != 0)
+	{
+		glDeleteBuffers(1, &m_lineVBO);
+		m_lineVBO = 0;
+	}
+	if (m_lineVAO != 0)
+	{
+		glDeleteVertexArrays(1, &m_lineVAO);
+		m_lineVAO = 0;
+	}
+	if (m_lineProgram != 0)
+	{
+		glDeleteProgram(m_lineProgram);
+		m_lineProgram = 0;
+	}
+	m_lineViewProjLocation = -1;
+	m_lineColorLocation = -1;
+}
+
 void RendererOpengl::ResetStateCache()
 {
+	// The GL state may have been changed behind our back (Qt paints in the
+	// same context). Forget every cached value and force the next draw to
+	// apply all the settings instead of trusting lastSettings.
+	m_forceApplyState = true;
 	lastSettings = RenderingSettings();
 	usedTexture = 0;
 	lastUsedColor = 0x00000000;
 	lastUsedColor2 = 0xFFFFFFFF;
 	lastUsedVAO = 0;
 	lastShaderIdUsedColor = 0;
+
+	// These caches live in Graphics and are shared with the legacy draw path.
+	Graphics::s_currentShader = nullptr;
+	Graphics::s_currentMaterial = nullptr;
 }
 
 void RendererOpengl::NewFrame()
@@ -281,6 +334,9 @@ void RendererOpengl::SetProjection2D(float projectionSize, float nearClippingPla
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
 	const float halfRatio = Graphics::usedCamera->GetAspectRatio() / 2.0f * 10 * (projectionSize / 5.0f);
@@ -291,6 +347,9 @@ void RendererOpengl::SetProjection2D(float projectionSize, float nearClippingPla
 void RendererOpengl::SetProjection3D(float fov, float nearClippingPlane, float farClippingPlane, float aspect)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (m_isCoreProfile)
+		return;
 
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
@@ -307,6 +366,9 @@ void RendererOpengl::ResetView()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 	glRotatef(180, 0, 1, 0);
@@ -316,6 +378,9 @@ void RendererOpengl::SetCameraPosition(const Camera& camera)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 	glMultMatrixf((float*)&camera.m_cameraTransformMatrix);
@@ -324,6 +389,9 @@ void RendererOpengl::SetCameraPosition(const Camera& camera)
 void RendererOpengl::SetCameraPosition(const Vector3& position, const Vector3& rotation)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (m_isCoreProfile)
+		return;
 
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
@@ -337,6 +405,9 @@ void RendererOpengl::ResetTransform()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 }
@@ -344,6 +415,9 @@ void RendererOpengl::ResetTransform()
 void RendererOpengl::SetTransform(const Vector3& position, const Vector3& rotation, const Vector3& scale, bool resetTransform)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (m_isCoreProfile)
+		return;
 
 	glMatrixMode(GL_MODELVIEW);
 	glTranslatef(-position.x, position.y, position.z);
@@ -358,6 +432,9 @@ void RendererOpengl::SetTransform(const Vector3& position, const Vector3& rotati
 void RendererOpengl::SetTransform(const glm::mat4& mat)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (m_isCoreProfile)
+		return;
 
 	glMatrixMode(GL_MODELVIEW);
 	glMultMatrixf((float*)&mat);
@@ -424,8 +501,12 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	// After ResetStateCache() the cached settings no longer describe the GL
+	// state, so apply every setting once.
+	const bool force = m_forceApplyState;
+
 	// Apply rendering settings
-	if (lastSettings.invertFaces != settings.invertFaces)
+	if (force || lastSettings.invertFaces != settings.invertFaces)
 	{
 		if (settings.invertFaces)
 		{
@@ -437,7 +518,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		}
 	}
 
-	if (lastSettings.useDepth != settings.useDepth)
+	if (force || lastSettings.useDepth != settings.useDepth)
 	{
 		if (settings.useDepth)
 		{
@@ -449,48 +530,53 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		}
 	}
 
-	if (lastSettings.renderingMode != settings.renderingMode)
+	if (force || lastSettings.renderingMode != settings.renderingMode)
 	{
 		if (settings.renderingMode == MaterialRenderingMode::Opaque)
 		{
 			glDisable(GL_BLEND);
-			glDisable(GL_ALPHA_TEST);
+			if (!m_isCoreProfile)
+				glDisable(GL_ALPHA_TEST);
 		}
 		else if (settings.renderingMode == MaterialRenderingMode::Cutout)
 		{
 			glDisable(GL_BLEND);
-			glEnable(GL_ALPHA_TEST);
-			glAlphaFunc(GL_GEQUAL, material.GetAlphaCutoff());
+			// GL_ALPHA_TEST is not available in a core profile: the material
+			// shader has to discard the transparent fragments instead.
+			if (!m_isCoreProfile)
+			{
+				glEnable(GL_ALPHA_TEST);
+				glAlphaFunc(GL_GEQUAL, material.GetAlphaCutoff());
+			}
 		}
 		else
 		{
 			glEnable(GL_BLEND);
 			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-			glDisable(GL_ALPHA_TEST);
+			if (!m_isCoreProfile)
+				glDisable(GL_ALPHA_TEST);
 		}
 	}
 
-	if (lastSettings.useLighting != settings.useLighting)
+	if (force || lastSettings.useLighting != settings.useLighting)
 	{
-		if (settings.useLighting)
+		if (!m_isCoreProfile)
 		{
-			glEnable(GL_LIGHTING);
-		}
-		else
-		{
-			glDisable(GL_LIGHTING);
+			if (settings.useLighting)
+				glEnable(GL_LIGHTING);
+			else
+				glDisable(GL_LIGHTING);
 		}
 	}
 
-	if (lastSettings.useTexture != settings.useTexture)
+	if (force || lastSettings.useTexture != settings.useTexture)
 	{
-		if (settings.useTexture)
+		if (!m_isCoreProfile)
 		{
-			glEnable(GL_TEXTURE_2D);
-		}
-		else
-		{
-			glDisable(GL_TEXTURE_2D);
+			if (settings.useTexture)
+				glEnable(GL_TEXTURE_2D);
+			else
+				glDisable(GL_TEXTURE_2D);
 		}
 	}
 
@@ -499,7 +585,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		glDepthMask(GL_FALSE);
 	}
 
-	if (lastSettings.max_depth != settings.max_depth)
+	if (force || lastSettings.max_depth != settings.max_depth)
 	{
 		if (settings.max_depth)
 		{
@@ -511,7 +597,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		}
 	}
 
-	if (lastSettings.wireframe != settings.wireframe)
+	if (force || lastSettings.wireframe != settings.wireframe)
 	{
 		if (settings.wireframe)
 		{
@@ -533,7 +619,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 	lastSettings.wireframe = settings.wireframe;
 
 	// Maybe check if useLighting was changed to recalculate the color in fixed pipeline?
-	if (lastUsedColor != material.GetColor().GetUnsignedIntRGBA() ||
+	if (force || lastUsedColor != material.GetColor().GetUnsignedIntRGBA() ||
 		lastUsedColor2 != subMesh.m_meshData->unifiedColor.GetUnsignedIntRGBA() ||
 		(!s_UseOpenGLFixedFunctions && lastShaderIdUsedColor != material.GetShader()->m_fileId))
 	{
@@ -596,16 +682,20 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		glScalef(material.GetTiling().x, material.GetTiling().y, 1.0f);
 	}
 
-	// Draw
-	int primitiveType = subMesh.m_isQuad ? GL_QUADS : GL_TRIANGLES;
+	// Draw. GL_QUADS does not exist in a core profile, so indexed quad
+	// submeshes are uploaded as two triangles per quad (see UploadMeshData).
+	const uint32_t gpuIndexCount = GetGpuIndexCount(subMesh);
 	if (subMesh.m_index_count == 0)
 	{
+		// Without indices there is nothing to expand; a single quad can still
+		// be drawn as a triangle fan, which is valid in a core profile.
+		const int primitiveType = (subMesh.m_isQuad && subMesh.m_vertice_count == 4) ? GL_TRIANGLE_FAN : GL_TRIANGLES;
 		glDrawArrays(primitiveType, 0, subMesh.m_vertice_count);
 	}
 	else
 	{
 		// UploadMeshData widens 16-bit CPU indices to the RHI's 32-bit format.
-		glDrawElements(primitiveType, subMesh.m_index_count, GL_UNSIGNED_INT, 0);
+		glDrawElements(GL_TRIANGLES, gpuIndexCount, GL_UNSIGNED_INT, 0);
 	}
 
 #if defined(EDITOR)
@@ -613,17 +703,18 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 	{
 		if (subMesh.m_index_count == 0)
 		{
-			Performance::AddDrawTriangles(subMesh.m_vertice_count / 3);
+			Performance::AddDrawTriangles((subMesh.m_isQuad && subMesh.m_vertice_count == 4) ? 2 : subMesh.m_vertice_count / 3);
 		}
 		else
 		{
-			Performance::AddDrawTriangles(subMesh.m_index_count / 3);
+			Performance::AddDrawTriangles(gpuIndexCount / 3);
 		}
 		Performance::AddDrawCall();
 	}
 #endif
 
 	glDepthMask(GL_TRUE);
+	m_forceApplyState = false;
 }
 
 // TODO : Improve this function, it's not optimized and not using shaders
@@ -644,11 +735,16 @@ void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& c
 			return;
 		}
 
+		// Save the cached state this function overrides so the next legacy
+		// draw starts from a consistent cache again.
+		const RenderingSettings previousSettings = lastSettings;
+
 		if (settings.useDepth)
 			glEnable(GL_DEPTH_TEST);
 		else
 			glDisable(GL_DEPTH_TEST);
 
+		glDepthMask(GL_TRUE);
 		glDepthRange(0, 1);
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -670,12 +766,22 @@ void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& c
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
 		glUseProgram(0);
 
+		// Restore the GL state the previous draw left behind. The program and
+		// VAO caches are invalidated instead of restored: the next draw always
+		// binds its own program and VAO.
+		if (previousSettings.useDepth)
+			glEnable(GL_DEPTH_TEST);
+		else
+			glDisable(GL_DEPTH_TEST);
+		if (previousSettings.renderingMode == MaterialRenderingMode::Transparent)
+			glEnable(GL_BLEND);
+		else
+			glDisable(GL_BLEND);
+		glDepthRange(previousSettings.max_depth ? 0.9999f : 0.0f, 1.0f);
+		glDepthMask(GL_TRUE);
+
+		lastSettings = previousSettings;
 		lastUsedVAO = 0;
-		usedTexture = 0;
-		lastSettings.renderingMode = MaterialRenderingMode::Transparent;
-		lastSettings.useDepth = settings.useDepth;
-		lastSettings.useLighting = false;
-		lastSettings.useTexture = false;
 		Graphics::s_currentShader = nullptr;
 		Graphics::s_currentMaterial = nullptr;
 		return;
@@ -857,6 +963,9 @@ void RendererOpengl::DisableAllLight()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	for (int lightIndex = 0; lightIndex < maxLightCount; lightIndex++)
 	{
 		glDisable(GL_LIGHT0 + lightIndex);
@@ -866,6 +975,9 @@ void RendererOpengl::DisableAllLight()
 void RendererOpengl::Setlights(const LightsIndices& lightsIndices)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (m_isCoreProfile)
+		return;
 
 	DisableAllLight();
 	const int lightCount = AssetManager::GetLightCount();
@@ -945,6 +1057,9 @@ void RendererOpengl::SetFog(bool active)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (m_isCoreProfile)
+		return;
+
 	if (active)
 		glEnable(GL_FOG);
 	else
@@ -958,6 +1073,9 @@ void RendererOpengl::SetFogValues(float start, float end, const Color& color)
 	fogStart = start;
 	fogEnd = end;
 	fogColor = color;
+	if (m_isCoreProfile)
+		return;
+
 	glFogi(GL_FOG_MODE, GL_LINEAR);
 	//glFogi(GL_FOG_MODE, GL_EXP);
 	//glFogi(GL_FOG_MODE, GL_EXP2);
@@ -1058,21 +1176,51 @@ void RendererOpengl::UploadMeshData(MeshData& meshData)
 		glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(newSubMesh->m_vertexBuffer->GetNativeHandle()));
 
 		// The RHI contract uses 32-bit indices. Meshes may still keep 16-bit
-		// indices on the CPU, so widen them for the GPU buffer.
+		// indices on the CPU, so widen them for the GPU buffer. Quad submeshes
+		// are expanded to two triangles per quad because GL_QUADS is not
+		// available in a core profile.
 		if (newSubMesh->m_index_count > 0)
 		{
 			std::vector<uint32_t> wideIndices;
 			const void* indexData = newSubMesh->GetIndices();
-			if (newSubMesh->usesShortIndices)
+			const uint32_t indexCount = newSubMesh->m_index_count;
+			const bool expandQuads = newSubMesh->m_isQuad && indexCount % 4 == 0;
+			if (newSubMesh->usesShortIndices || expandQuads)
 			{
-				const uint16_t* narrowIndices = static_cast<const uint16_t*>(newSubMesh->GetIndices());
-				wideIndices.resize(newSubMesh->m_index_count);
-				for (uint32_t index = 0; index < newSubMesh->m_index_count; index++)
-					wideIndices[index] = narrowIndices[index];
+				const uint16_t* narrowIndices = newSubMesh->usesShortIndices ? static_cast<const uint16_t*>(newSubMesh->GetIndices()) : nullptr;
+				const uint32_t* sourceIndices = newSubMesh->usesShortIndices ? nullptr : static_cast<const uint32_t*>(newSubMesh->GetIndices());
+				const auto getIndex = [narrowIndices, sourceIndices](const uint32_t index) -> uint32_t
+				{
+					return narrowIndices != nullptr ? narrowIndices[index] : sourceIndices[index];
+				};
+
+				if (expandQuads)
+				{
+					wideIndices.reserve(static_cast<size_t>(indexCount) / 4 * 6);
+					for (uint32_t quadIndex = 0; quadIndex < indexCount / 4; quadIndex++)
+					{
+						const uint32_t i0 = getIndex(quadIndex * 4 + 0);
+						const uint32_t i1 = getIndex(quadIndex * 4 + 1);
+						const uint32_t i2 = getIndex(quadIndex * 4 + 2);
+						const uint32_t i3 = getIndex(quadIndex * 4 + 3);
+						wideIndices.push_back(i0);
+						wideIndices.push_back(i1);
+						wideIndices.push_back(i2);
+						wideIndices.push_back(i0);
+						wideIndices.push_back(i2);
+						wideIndices.push_back(i3);
+					}
+				}
+				else
+				{
+					wideIndices.resize(indexCount);
+					for (uint32_t index = 0; index < indexCount; index++)
+						wideIndices[index] = narrowIndices[index];
+				}
 				indexData = wideIndices.data();
 			}
 
-			const uint64_t indexBufferSize = static_cast<uint64_t>(newSubMesh->m_index_count) * sizeof(uint32_t);
+			const uint64_t indexBufferSize = static_cast<uint64_t>(GetGpuIndexCount(*newSubMesh)) * sizeof(uint32_t);
 			if (newSubMesh->m_indexBuffer && newSubMesh->m_indexBuffer->GetSize() != indexBufferSize)
 				newSubMesh->m_indexBuffer.reset();
 

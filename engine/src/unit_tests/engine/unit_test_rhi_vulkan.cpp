@@ -12,14 +12,36 @@
 #include <engine/graphics/rhi/rhi_vulkan.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
 namespace
 {
+	std::filesystem::path GetExecutableDirectory()
+	{
+#if defined(__linux__)
+		std::error_code errorCode;
+		const std::filesystem::path executable = std::filesystem::read_symlink("/proc/self/exe", errorCode);
+		if (!errorCode && !executable.empty())
+		{
+			return executable.parent_path();
+		}
+#endif
+		return std::filesystem::current_path();
+	}
+
 	std::vector<uint32_t> LoadSpirv(const char* path, bool& loaded)
 	{
 		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file)
+		{
+			// CI runs from zig-out/bin, but `zig build run` starts in the
+			// project root; fall back to the directory of the executable.
+			file.clear();
+			const std::string executablePath = (GetExecutableDirectory() / path).string();
+			file.open(executablePath, std::ios::binary | std::ios::ate);
+		}
 		if (!file)
 		{
 			loaded = false;

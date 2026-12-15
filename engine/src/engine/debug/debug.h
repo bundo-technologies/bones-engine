@@ -59,6 +59,11 @@ public:
 		return s_onDebugLogEvent;
 	}
 
+	/**
+	* @brief Get a copy of the debug message history
+	*/
+	[[nodiscard]] static std::vector<DebugHistory> GetDebugHistory();
+
 private:
 	friend class BottomBarMenu;
 	friend class Engine;

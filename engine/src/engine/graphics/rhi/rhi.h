@@ -359,6 +359,20 @@ public:
 	{
 		return 0;
 	}
+
+	/**
+	 * @brief Backend-native framebuffer of the resolved colour texture.
+	 *
+	 * Returns 0 when there is no separate resolve framebuffer (a
+	 * single-sampled target, or a backend without framebuffer objects).
+	 * Consumers that need to blit the frame to a window should prefer this
+	 * over GetNativeHandle(): the resolved framebuffer is single-sampled, so
+	 * the blit may also scale.
+	 */
+	[[nodiscard]] virtual uintptr_t GetResolveNativeHandle() const
+	{
+		return 0;
+	}
 };
 
 class Shader

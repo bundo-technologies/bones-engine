@@ -427,6 +427,11 @@ public:
 		return static_cast<uintptr_t>(m_framebuffer);
 	}
 
+	[[nodiscard]] uintptr_t GetResolveNativeHandle() const override
+	{
+		return static_cast<uintptr_t>(m_resolveFramebuffer != 0 ? m_resolveFramebuffer : m_framebuffer);
+	}
+
 private:
 	RenderTargetDesc m_desc;
 	std::unique_ptr<GLTexture> m_color;

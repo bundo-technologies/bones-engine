@@ -56,6 +56,7 @@
 // Gameplay
 #include <engine/game_elements/gameobject.h>
 #include <engine/game_elements/gameplay_manager.h>
+#include <engine/game_elements/transform.h>
 #include <engine/scene_management/scene_manager.h>
 
 // Smoke test scene content
@@ -127,11 +128,17 @@ namespace
 	/**
 	 * @brief Check that the scene camera contains more than its clear colour.
 	 *
-	 * The smoke project has a lit cube in front of the start camera, so a flat
+	 * The smoke project has a lit cube in front of the editor camera, so a flat
 	 * frame means the mesh upload or the camera render target broke.
 	 */
 	bool ValidateSceneSmokeFrame()
 	{
+		if (Graphics::GetDrawablesCount() == 0)
+		{
+			Debug::PrintError("-------- Scene smoke test failed: there is no drawable in the scene --------", true);
+			return false;
+		}
+
 		bool checkedCamera = false;
 		for (const std::weak_ptr<Camera>& weakCamera : Graphics::cameras)
 		{
@@ -141,7 +148,7 @@ namespace
 
 			const int width = camera->GetWidth();
 			const int height = camera->GetHeight();
-			if (width <= 2 || height <= 2 || width > Window::GetWidth() || height > Window::GetHeight())
+			if (width <= 2 || height <= 2)
 				continue;
 
 			const std::unique_ptr<uint8_t[]> pixels = camera->GetRawFrameBuffer();
@@ -181,6 +188,55 @@ namespace
 			Debug::PrintError("-------- Scene smoke test failed: the smoke mesh was not drawn --------", true);
 		}
 		return false;
+	}
+
+	/**
+	 * @brief Create the mesh used by the scene smoke test and the Qt demo.
+	 *
+	 * Must run after the start scene is loaded: loading a scene clears the
+	 * renderer's drawable list, so a mesh created earlier is never drawn.
+	 */
+	bool SetupSmokeCube(const std::string& executableLocation)
+	{
+		const std::filesystem::path executablePath = std::filesystem::absolute(executableLocation);
+		const std::filesystem::path smokeMeshPath = executablePath.parent_path() / "public_engine_assets/models/Cube.obj";
+		const std::shared_ptr<MeshData> smokeMesh = MeshManager::LoadMesh(smokeMeshPath.string());
+		if (!smokeMesh || smokeMesh->GetFileStatus() != FileStatus::FileStatus_Loaded)
+		{
+			Debug::PrintError("-------- Scene smoke test failed to load the smoke mesh --------", true);
+			return false;
+		}
+
+		const std::shared_ptr<GameObject> smokeCube = CreateGameObjectEditor("Smoke Cube");
+		const std::shared_ptr<MeshRenderer> smokeRenderer = smokeCube->AddComponent<MeshRenderer>();
+		if (!smokeRenderer)
+		{
+			Debug::PrintError("-------- Scene smoke test could not create the smoke mesh renderer --------", true);
+			return false;
+		}
+		smokeRenderer->SetMeshData(smokeMesh);
+		if (smokeRenderer->GetMaterials().empty() || !AssetManager::standardMaterial)
+		{
+			Debug::PrintError("-------- Scene smoke test has no material for the smoke mesh --------", true);
+			return false;
+		}
+		smokeRenderer->SetMaterial(AssetManager::standardMaterial, 0);
+
+		// The Qt viewport displays the editor camera, so put the cube in front of it.
+		for (const std::weak_ptr<Camera>& weakCamera : Graphics::cameras)
+		{
+			const std::shared_ptr<Camera> camera = weakCamera.lock();
+			if (camera && camera->IsEditorCamera() && camera->IsEnabled())
+			{
+				const std::shared_ptr<Transform> cameraTransform = camera->GetTransform();
+				smokeCube->GetTransform()->SetPosition(cameraTransform->GetPosition() + cameraTransform->GetForward() * 5.0f);
+				smokeCube->GetTransform()->SetLocalEulerAngles(Vector3(25.0f, 35.0f, 0.0f));
+				break;
+			}
+		}
+
+		Debug::Print("-------- Scene smoke test mesh loaded --------", true);
+		return true;
 	}
 }
 #endif
@@ -317,7 +373,29 @@ int Engine::Init(int argc, char* argv[])
 	Debug::Print("-------- Engine fully initiated --------\n", true);
 
 #if defined(DEBUG) && defined(EDITOR)
-	UnitTestManager::StartAllTests();
+	const bool unitTestsPassed = UnitTestManager::StartAllTests();
+	if (s_engineArgs.unitTests)
+	{
+		if (!unitTestsPassed)
+		{
+			Debug::PrintError("-------- Unit tests failed --------", true);
+			return -1;
+		}
+		Debug::Print("-------- Unit tests passed, exiting --------", true);
+		s_isRunning = false;
+		return 0;
+	}
+	if (s_engineArgs.sceneSmoke && !unitTestsPassed)
+	{
+		Debug::PrintError("-------- Unit tests failed, stopping the scene smoke test --------", true);
+		return -1;
+	}
+#else
+	if (s_engineArgs.unitTests)
+	{
+		Debug::PrintError("-------- Unit tests are only available in a Debug editor build --------", true);
+		return -1;
+	}
 #endif
 
 #if defined(EDITOR)
@@ -354,34 +432,8 @@ int Engine::Init(int argc, char* argv[])
 
 		Debug::Print("-------- Scene smoke test project loaded --------", true);
 
-		// Add a mesh so the smoke test covers mesh upload and the indexed draw
-		// path, not just an empty scene.
-		const std::filesystem::path executablePath = std::filesystem::absolute(s_engineArgs.executableLocation);
-		const std::filesystem::path smokeMeshPath = executablePath.parent_path() / "public_engine_assets/models/Cube.obj";
-		const std::shared_ptr<MeshData> smokeMesh = MeshManager::LoadMesh(smokeMeshPath.string());
-		if (smokeMesh && smokeMesh->GetFileStatus() == FileStatus::FileStatus_Loaded)
-		{
-			const std::shared_ptr<GameObject> smokeCube = CreateGameObjectEditor("Smoke Cube");
-			const std::shared_ptr<MeshRenderer> smokeRenderer = smokeCube->AddComponent<MeshRenderer>();
-			if (!smokeRenderer)
-			{
-				Debug::PrintError("-------- Scene smoke test could not create the smoke mesh renderer --------", true);
-				return -1;
-			}
-			smokeRenderer->SetMeshData(smokeMesh);
-			if (smokeRenderer->GetMaterials().empty() || !AssetManager::standardMaterial)
-			{
-				Debug::PrintError("-------- Scene smoke test has no material for the smoke mesh --------", true);
-				return -1;
-			}
-			smokeRenderer->SetMaterial(AssetManager::standardMaterial, 0);
-			Debug::Print("-------- Scene smoke test mesh loaded --------", true);
-		}
-		else
-		{
-			Debug::PrintError("-------- Scene smoke test failed to load the smoke mesh --------", true);
-			return -1;
-		}
+		// The smoke mesh is created once the start scene is loaded (see
+		// SetupSmokeCube): loading a scene clears the renderer's drawable list.
 	}
 #endif
 
@@ -653,15 +705,24 @@ void Engine::Loop()
 					const std::shared_ptr<Scene>& openedScene = SceneManager::GetOpenedScene();
 					if (ProjectManager::GetProjectState() == ProjectState::Loaded && openedScene && openedScene == ProjectManager::GetStartScene())
 					{
-						Graphics::Draw();
-						s_smokeSceneDrawn = true;
-						s_smokeFrames = 0;
-						Debug::Print(s_engineArgs.sceneSmoke
-							? "-------- Scene smoke test scene drawn --------"
-							: "-------- Qt demo scene drawn --------", true);
-						if (s_engineArgs.sceneSmoke && !ValidateSceneSmokeFrame())
+						// The scene load above cleared the drawable list: create the smoke
+						// mesh only now. s_smokeSceneDrawn keeps this block single-shot.
+						if (!SetupSmokeCube(s_engineArgs.executableLocation))
 						{
 							s_isRunning = false;
+						}
+						else
+						{
+							Graphics::Draw();
+							s_smokeSceneDrawn = true;
+							s_smokeFrames = 0;
+							Debug::Print(s_engineArgs.sceneSmoke
+								? "-------- Scene smoke test scene drawn --------"
+								: "-------- Qt demo scene drawn --------", true);
+							if (s_engineArgs.sceneSmoke && !ValidateSceneSmokeFrame())
+							{
+								s_isRunning = false;
+							}
 						}
 					}
 					else if (++s_smokeFrames > 600)
@@ -780,6 +841,11 @@ void Engine::ParseEngineArguments(int argc, char* argv[])
 		if (param == "--qt-demo")
 		{
 			s_engineArgs.qtDemo = true;
+			continue;
+		}
+		if (param == "--unit-tests")
+		{
+			s_engineArgs.unitTests = true;
 			continue;
 		}
 		const size_t equalsIndex = param.find("=");

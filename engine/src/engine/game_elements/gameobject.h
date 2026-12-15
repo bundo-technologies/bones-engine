@@ -79,7 +79,12 @@ public:
 
 	virtual ~GameObject();
 
-	[[nodiscard]] /*const*/ std::string & GetName()
+	[[nodiscard]] std::string& GetName()
+	{
+		return m_name;
+	}
+
+	[[nodiscard]] const std::string& GetName() const
 	{
 		return m_name;
 	}
@@ -229,6 +234,18 @@ public:
 		XASSERT(index >= 0 && index < m_childCount, "Invalid child index");
 		return m_children[index];
 	}
+
+	[[nodiscard]] std::weak_ptr<GameObject> GetChild(int index) const
+	{
+		XASSERT(index >= 0 && index < m_childCount, "Invalid child index");
+		return m_children[index];
+	}
+
+	/**
+	* @brief Get a component by index
+	* @param index Component index
+	*/
+	[[nodiscard]] std::shared_ptr<Component> GetComponent(int index) const;
 
 private:
 	friend class GameObjectAccessor;

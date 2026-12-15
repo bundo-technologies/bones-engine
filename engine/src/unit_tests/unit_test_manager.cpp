@@ -11,8 +11,14 @@
 #include <engine/math/vector3.h>
 #include <engine/math/vector4.h>
 
-void UnitTestManager::StartAllTests()
+namespace
 {
+	int g_failedCount = 0;
+}
+
+bool UnitTestManager::StartAllTests()
+{
+	g_failedCount = 0;
 	Debug::Print("------ Unit Tests ------", true);
 
 	//------------------------------------------------------------------ Test vectors
@@ -181,25 +187,40 @@ void UnitTestManager::StartAllTests()
 #endif
 
 	Debug::Print("------ Unit Tests finished! ------", true);
+
+	if (g_failedCount > 0)
+	{
+		Debug::PrintError("------ Unit Tests failed: " + std::to_string(g_failedCount) + " ------", true);
+		return false;
+	}
+
+	return true;
 }
 
-void UnitTestManager::TryTest(UnitTest& RegisterEnumStringsMap)
+bool UnitTestManager::TryTest(UnitTest& test)
 {
 	std::string errorOut = "";
-	const bool testResult = RegisterEnumStringsMap.Start(errorOut);
+	const bool testResult = test.Start(errorOut);
 	if (testResult)
 	{
-		Debug::Print(RegisterEnumStringsMap.GetName() + " Test Passed", true);
+		Debug::Print(test.GetName() + " Test Passed", true);
 	}
 	else
 	{
+		g_failedCount++;
 		if (errorOut.empty())
 		{
-			Debug::PrintError(RegisterEnumStringsMap.GetName() + " Test Failed", true);
+			Debug::PrintError(test.GetName() + " Test Failed", true);
 		}
 		else
 		{
-			Debug::PrintError(RegisterEnumStringsMap.GetName() + " Test:\n" + errorOut.substr(0, errorOut.size() - 1), true); // substr to remove the last \n
+			Debug::PrintError(test.GetName() + " Test:\n" + errorOut.substr(0, errorOut.size() - 1), true); // substr to remove the last \n
 		}
 	}
+	return testResult;
+}
+
+int UnitTestManager::GetFailedCount()
+{
+	return g_failedCount;
 }

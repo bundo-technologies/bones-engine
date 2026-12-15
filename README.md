@@ -44,6 +44,7 @@ Then:
 ```sh
 zig build                     # editor, installed to zig-out/bin
 zig build run                 # build and run the editor
+zig build check               # compile every source without linking
 zig build -Doptimize=ReleaseFast
 zig build -Dvulkan=false      # build without the Vulkan backend
 zig build -Dqt=false          # legacy ImGui editor (used on Windows for now)
@@ -53,7 +54,10 @@ zig build -Dqt=false          # legacy ImGui editor (used on Windows for now)
 
 The editor UI is being ported from ImGui to Qt6 (Widgets + `QOpenGLWidget`).
 On Linux the whole build uses the system libstdc++ so Qt6 and the engine share
-the same C++ ABI; Zig's bundled libc++ is no longer used there.
+the same C++ ABI; Zig's bundled libc++ is no longer used there. The build reads
+g++'s real C++ include search path, so both the Arch layout
+(`/usr/include/c++/<version>/<triple>`) and the Debian/Ubuntu one
+(`/usr/include/<triple>/c++/<version>`) work.
 
 ```sh
 sudo pacman -S qt6-base
@@ -68,8 +72,9 @@ still compile during the port but are not initialized. `--qt-demo` creates a
 temporary project with a lit cube, like `--scene-smoke`, and keeps the editor
 open. The legacy ImGui editor can still be built with `-Dqt=false`.
 
-On Windows the Qt6 build is not wired yet, and the default editor remains the
-ImGui one; target Zig's MinGW ABI:
+The Qt6 editor is currently Linux-only. On Windows the Qt6 build is not wired
+yet, `-Dqt=true` is rejected, and the default editor remains the ImGui one;
+target Zig's MinGW ABI:
 
 ```sh
 zig build -Dtarget=x86_64-windows-gnu
@@ -84,20 +89,43 @@ zig build -Deditor=false -Dgame-source=tests/runtime_game
 ./zig-out/bin/bones_runtime --version
 ```
 
-For a headless scene check, run the editor with `--scene-smoke` from `zig-out/bin`. It creates a temporary project, loads its start scene, draws it and exits:
+### Tests
+
+Unit tests are compiled into Debug editor builds and run at engine startup. To
+run only them and exit:
+
+```sh
+cd zig-out/bin
+xvfb-run -a env QT_QPA_PLATFORM=xcb ./bones_editor --unit-tests
+```
+
+With `-Dqt=false` the legacy SDL editor uses `SDL_VIDEODRIVER=offscreen` instead:
+
+```sh
+SDL_VIDEODRIVER=offscreen ./bones_editor --unit-tests
+```
+
+`--unit-tests` exits with a non-zero code when a test fails. In a Release build
+the unit tests are not compiled; `--unit-tests` then exits with an error.
+
+For a headless scene check, run the editor with `--scene-smoke` from `zig-out/bin`. It runs the unit tests, creates a temporary project, loads its start scene, draws it and exits:
 
 ```sh
 cd zig-out/bin
 xvfb-run -a env QT_QPA_PLATFORM=xcb ./bones_editor --scene-smoke
 ```
 
-With `-Dqt=false` the legacy SDL editor uses `SDL_VIDEODRIVER=offscreen` instead:
+With `-Dqt=false`:
 
 ```sh
 SDL_VIDEODRIVER=offscreen ./bones_editor --scene-smoke
 ```
 
-The temporary project is removed when the editor shuts down. This is the same check CI runs after the unit tests. CI builds and links the editor and runtime on Linux and Windows; the headless scene check runs on Linux, and the Windows job runs both version entry points.
+The process exits with a non-zero code when a unit test fails; CI also checks
+the smoke log to confirm the scene was drawn. The temporary project is removed
+when the editor shuts down. CI builds and links the editor and runtime on
+Linux and Windows; the headless scene check runs on Linux, and the Windows job
+runs both version entry points.
 
 `zig build` also copies the runtime assets (`engine_assets`, `public_engine_assets`, `icons`, `vscodeSample`, `plugins`) next to the executable, along with the editor font and `libassimp`.
 

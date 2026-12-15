@@ -103,6 +103,14 @@ public:
 		return m_fileId;
 	}
 
+	/**
+	* @brief Get the file behind this reference
+	*/
+	[[nodiscard]] const std::shared_ptr<File>& GetFile() const
+	{
+		return m_file;
+	}
+
 protected:
 	friend class ProjectManager;
 	friend class InspectorMenu;

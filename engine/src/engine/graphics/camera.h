@@ -231,6 +231,14 @@ public:
 	}
 
 	/**
+	* @brief True when this camera belongs to the editor viewport.
+	*/
+	[[nodiscard]] bool IsEditorCamera() const
+	{
+		return m_isEditor;
+	}
+
+	/**
 	* @brief Get if the camera is using multisampling (Windows Only)
 	*/
 	[[nodiscard]] bool GetUseMultisampling() const
@@ -255,19 +263,28 @@ public:
 
 #if defined(BONES_QT)
 	/**
-	* @brief [Qt editor] True when this camera belongs to the editor viewport.
-	*/
-	[[nodiscard]] bool IsEditorCamera() const
-	{
-		return m_isEditor;
-	}
-
-	/**
 	* @brief [Qt editor] Backend framebuffer containing the resolved frame.
 	*/
 	[[nodiscard]] unsigned int GetFrameBufferId() const
 	{
 		return m_renderTarget ? static_cast<unsigned int>(m_renderTarget->GetNativeHandle()) : 0u;
+	}
+
+	/**
+	* @brief [Qt editor] Framebuffer containing the resolved (single-sample) frame.
+	*
+	* Use this one to blit the frame to the widget. The MSAA framebuffer from
+	* GetFrameBufferId() can only be resolved when the source and destination
+	* rectangles have the same size and format, while this one is
+	* single-sampled and can be scaled. It falls back to the draw framebuffer
+	* when the target is not multisampled.
+	*/
+	[[nodiscard]] unsigned int GetResolveFrameBufferId() const
+	{
+		if (!m_renderTarget)
+			return 0u;
+		const uintptr_t resolveHandle = m_renderTarget->GetResolveNativeHandle();
+		return static_cast<unsigned int>(resolveHandle != 0 ? resolveHandle : m_renderTarget->GetNativeHandle());
 	}
 #endif
 

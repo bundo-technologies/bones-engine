@@ -343,8 +343,21 @@ void Graphics::Draw()
 					}
 				}
 
-				Engine::GetRenderer().ResetTransform();
-				Engine::GetRenderer().SetCameraPosition(*usedCamera);
+				// The fixed-function matrix stack does not exist in a core profile.
+				if constexpr (s_UseOpenGLFixedFunctions)
+				{
+					Engine::GetRenderer().ResetTransform();
+					Engine::GetRenderer().SetCameraPosition(*usedCamera);
+
+					if (usedCamera->GetProjectionType() == ProjectionType::Perspective)
+					{
+						Engine::GetRenderer().SetProjection3D(usedCamera->GetFov(), usedCamera->GetNearClippingPlane(), usedCamera->GetFarClippingPlane(), usedCamera->GetAspectRatio());
+					}
+					else
+					{
+						Engine::GetRenderer().SetProjection2D(usedCamera->GetProjectionSize(), usedCamera->GetNearClippingPlane(), usedCamera->GetFarClippingPlane());
+					}
+				}
 
 				// Currently lines do not support shaders
 				if constexpr (!s_UseOpenGLFixedFunctions)
@@ -352,15 +365,6 @@ void Graphics::Draw()
 					Engine::GetRenderer().UseShaderProgram(0);
 					s_currentShader = nullptr;
 					s_currentMaterial = nullptr;
-				}
-
-				if (usedCamera->GetProjectionType() == ProjectionType::Perspective)
-				{
-					Engine::GetRenderer().SetProjection3D(usedCamera->GetFov(), usedCamera->GetNearClippingPlane(), usedCamera->GetFarClippingPlane(), usedCamera->GetAspectRatio());
-				}
-				else
-				{
-					Engine::GetRenderer().SetProjection2D(usedCamera->GetProjectionSize(), usedCamera->GetNearClippingPlane(), usedCamera->GetFarClippingPlane());
 				}
 
 				// Get the grid axis
@@ -497,6 +501,12 @@ void Graphics::DeleteAllDrawables()
 	s_orderedIDrawable.clear();
 	s_iDrawablesCount = 0;
 	s_isRenderingBatchDirty = true;
+}
+
+int Graphics::GetDrawablesCount()
+{
+	// The render list is authoritative: every entry is iterated by Draw().
+	return static_cast<int>(s_orderedIDrawable.size());
 }
 
 void Graphics::AddDrawable(IDrawable* drawableToAdd)
@@ -884,18 +894,27 @@ void Graphics::DrawEditorGrid(const Vector3& cameraPosition, int gridAxis)
 	renderSettings.useLighting = false;
 	renderSettings.useTexture = false;
 
+	// OpenGL renders the scene mirrored on X (the model matrix negates X, see
+	// Transform::GetTransformationMatrix). Lines bypass the model matrix, so
+	// mirror their endpoints here to keep the grid aligned with the meshes and
+	// with the camera.
+	const auto drawGridLine = [&color, &renderSettings](const Vector3& a, const Vector3& b)
+	{
+		Engine::GetRenderer().DrawLine(Vector3(-a.x, a.y, a.z), Vector3(-b.x, b.y, b.z), color, renderSettings);
+	};
+
 	if (gridAxis == 0)
 	{
 		// For XZ
 		for (int z = static_cast<int>(-lineCount + cameraPosition.z / coef); z < lineCount + cameraPosition.z / coef; z++)
 		{
 			const float zPos = static_cast<float>(z * coef);
-			Engine::GetRenderer().DrawLine(Vector3(-lineLenght - cameraPosition.x, 0, zPos), Vector3(lineLenght - cameraPosition.x, 0, zPos), color, renderSettings);
+			drawGridLine(Vector3(-lineLenght - cameraPosition.x, 0, zPos), Vector3(lineLenght - cameraPosition.x, 0, zPos));
 		}
 		for (int x = static_cast<int>(-lineCount + cameraPosition.x / coef); x < lineCount + cameraPosition.x / coef; x++)
 		{
 			const float xPos = static_cast<float>(-x * coef);
-			Engine::GetRenderer().DrawLine(Vector3(xPos, 0, -lineLenght + cameraPosition.z), Vector3(xPos, 0, lineLenght + cameraPosition.z), color, renderSettings);
+			drawGridLine(Vector3(xPos, 0, -lineLenght + cameraPosition.z), Vector3(xPos, 0, lineLenght + cameraPosition.z));
 		}
 	}
 	else if (gridAxis == 1)
@@ -904,12 +923,12 @@ void Graphics::DrawEditorGrid(const Vector3& cameraPosition, int gridAxis)
 		for (int z = static_cast<int>(-lineCount + cameraPosition.z / coef); z < lineCount + cameraPosition.z / coef; z++)
 		{
 			const float zPos = static_cast<float>(z * coef);
-			Engine::GetRenderer().DrawLine(Vector3(0, -lineLenght - cameraPosition.y, zPos), Vector3(0, lineLenght - cameraPosition.y, zPos), color, renderSettings);
+			drawGridLine(Vector3(0, -lineLenght - cameraPosition.y, zPos), Vector3(0, lineLenght - cameraPosition.y, zPos));
 		}
 		for (int y = static_cast<int>(-lineCount + cameraPosition.y / coef); y < lineCount + cameraPosition.y / coef; y++)
 		{
 			const float yPos = static_cast<float>(-y * coef);
-			Engine::GetRenderer().DrawLine(Vector3(0, yPos, -lineLenght + cameraPosition.z), Vector3(0, yPos, lineLenght + cameraPosition.z), color, renderSettings);
+			drawGridLine(Vector3(0, yPos, -lineLenght + cameraPosition.z), Vector3(0, yPos, lineLenght + cameraPosition.z));
 		}
 	}
 	else if (gridAxis == 2)
@@ -918,12 +937,12 @@ void Graphics::DrawEditorGrid(const Vector3& cameraPosition, int gridAxis)
 		for (int x = static_cast<int>(-lineCount + cameraPosition.x / coef); x < lineCount + cameraPosition.x / coef; x++)
 		{
 			const float xPos = static_cast<float>(x * coef);
-			Engine::GetRenderer().DrawLine(Vector3(xPos, -lineLenght - cameraPosition.y, 0), Vector3(xPos, lineLenght - cameraPosition.y, 0), color, renderSettings);
+			drawGridLine(Vector3(xPos, -lineLenght - cameraPosition.y, 0), Vector3(xPos, lineLenght - cameraPosition.y, 0));
 		}
 		for (int y = static_cast<int>(-lineCount + cameraPosition.y / coef); y < lineCount + cameraPosition.y / coef; y++)
 		{
 			const float yPos = static_cast<float>(-y * coef);
-			Engine::GetRenderer().DrawLine(Vector3(-lineLenght + cameraPosition.x, yPos, 0), Vector3(lineLenght + cameraPosition.x, yPos, 0), color, renderSettings);
+			drawGridLine(Vector3(-lineLenght + cameraPosition.x, yPos, 0), Vector3(lineLenght + cameraPosition.x, yPos, 0));
 		}
 	}
 }

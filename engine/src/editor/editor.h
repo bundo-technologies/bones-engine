@@ -389,6 +389,11 @@ public:
 	static const std::vector<std::weak_ptr<GameObject>>& GetSelectedGameObjects();
 
 	/**
+	* @brief Get the event called when the selection changes
+	*/
+	[[nodiscard]] static Event<>& GetOnSelectionChangedEvent();
+
+	/**
 	* @brief Start folder copy
 	* @return True if every file and folder has been copied
 	*/
@@ -520,6 +525,7 @@ private:
 	static std::shared_ptr <ProjectDirectory> s_currentProjectDirectory;
 	static std::vector<std::weak_ptr<GameObject>> s_selectedGameObjects;
 	static std::shared_ptr<FileReference> s_selectedFileReference;
+	static Event<> s_onSelectionChangedEvent;
 
 	static std::shared_ptr<MainBarMenu> s_mainBar;
 	static std::shared_ptr <BottomBarMenu> s_bottomBar;

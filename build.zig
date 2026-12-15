@@ -2,7 +2,8 @@ const std = @import("std");
 
 const EnginePaths = struct {
     // Source directories are walked at configure time, so a new file needs
-    // this script to change (or the cache to be cleared) before it is compiled.
+    // this script or its cache to change before it is compiled.
+    // (Bump: Qt panel sources added in M2.)
     const engine_src = "engine/src";
     const third_party = "third_party";
     const app_src = "app/src";
@@ -31,6 +32,73 @@ fn collectSources(
         defer allocator.free(full);
         const list = if (is_cpp) cpp_out else c_out;
         try list.append(allocator, b.dupe(full));
+    }
+}
+
+fn pathIsDirectory(b: *std.Build, path: []const u8) bool {
+    var dir = std.Io.Dir.cwd().openDir(b.graph.io, path, .{}) catch return false;
+    dir.close(b.graph.io);
+    return true;
+}
+
+/// Add the include flags of the system libstdc++ that Qt6 and the other system
+/// C++ libraries were built against. Zig's bundled libc++ headers are disabled
+/// with -nostdinc++; the real C++ include search path is read from g++ so that
+/// both the Arch layout (/usr/include/c++/<version>/<triple>) and the Debian
+/// one (/usr/include/<triple>/c++/<version>) work.
+fn addSystemLibstdcppFlags(b: *std.Build, cpp_flags: *std.ArrayList([]const u8)) void {
+    const allocator = b.allocator;
+    cpp_flags.append(allocator, "-nostdinc++") catch @panic("OOM");
+
+    // Build.run() only returns stdout and g++ prints the search path on
+    // stderr, so merge both streams through the shell. This path only runs for
+    // non-Windows targets, where /bin/sh is available.
+    const output = b.run(&.{ "/bin/sh", "-c", "g++ -E -x c++ -v /dev/null 2>&1" });
+    var found: usize = 0;
+    var inSearchPath = false;
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    while (lines.next()) |line| {
+        if (!inSearchPath) {
+            if (std.mem.indexOf(u8, line, "#include <...> search starts here") != null) inSearchPath = true;
+            continue;
+        }
+        if (std.mem.indexOf(u8, line, "End of search list") != null) break;
+        const dir = std.mem.trim(u8, line, " \r\t");
+        // Keep the C++ library directories; the C and compiler ones are
+        // already provided by Zig.
+        if (dir.len == 0 or dir[0] != '/' or std.mem.indexOf(u8, dir, "c++") == null) continue;
+        cpp_flags.append(allocator, "-I") catch @panic("OOM");
+        cpp_flags.append(allocator, b.dupe(dir)) catch @panic("OOM");
+        found += 1;
+    }
+
+    if (found == 0) {
+        // Fallback for a g++ whose verbose output could not be parsed.
+        const gcc_version = std.mem.trim(u8, b.run(&.{ "g++", "-dumpversion" }), " \r\n\t");
+        const gcc_triple = std.mem.trim(u8, b.run(&.{ "g++", "-dumpmachine" }), " \r\n\t");
+        const gcc_major = gcc_version[0..(std.mem.indexOfScalar(u8, gcc_version, '.') orelse gcc_version.len)];
+        const candidates = [_][]const u8{
+            b.fmt("/usr/include/c++/{s}", .{gcc_version}),
+            b.fmt("/usr/include/c++/{s}/{s}", .{ gcc_version, gcc_triple }),
+            b.fmt("/usr/include/{s}/c++/{s}", .{ gcc_triple, gcc_version }),
+            b.fmt("/usr/include/c++/{s}", .{gcc_major}),
+            b.fmt("/usr/include/c++/{s}/{s}", .{ gcc_major, gcc_triple }),
+            b.fmt("/usr/include/{s}/c++/{s}", .{ gcc_triple, gcc_major }),
+        };
+        for (candidates, 0..) |dir, i| {
+            var duplicate = false;
+            for (candidates[0..i]) |previous| {
+                if (std.mem.eql(u8, previous, dir)) duplicate = true;
+            }
+            if (duplicate or !pathIsDirectory(b, dir)) continue;
+            cpp_flags.append(allocator, "-I") catch @panic("OOM");
+            cpp_flags.append(allocator, dir) catch @panic("OOM");
+            found += 1;
+        }
+    }
+
+    if (found == 0) {
+        @panic("Could not find the system libstdc++ C++ headers. Install g++ and the libstdc++ development headers (gcc on Arch, libstdc++-dev on Debian).");
     }
 }
 
@@ -83,13 +151,7 @@ fn createEngineModule(
         cpp_flags.append(b.allocator, flag) catch @panic("OOM");
     }
     if (use_system_libstdcpp) {
-        const gcc_version = std.mem.trim(u8, b.run(&.{ "g++", "-dumpversion" }), " \r\n\t");
-        const gcc_triple = std.mem.trim(u8, b.run(&.{ "g++", "-dumpmachine" }), " \r\n\t");
-        const cxx_include = b.fmt("/usr/include/c++/{s}", .{gcc_version});
-        const cxx_include_triple = b.fmt("/usr/include/c++/{s}/{s}", .{ gcc_version, gcc_triple });
-        for ([_][]const u8{ "-nostdinc++", "-I", cxx_include, "-I", cxx_include_triple }) |flag| {
-            cpp_flags.append(b.allocator, flag) catch @panic("OOM");
-        }
+        addSystemLibstdcppFlags(b, &cpp_flags);
     }
     if (editor and qt) {
         // Qt6's pkg-config metadata carries the include directories, required
@@ -120,7 +182,10 @@ pub fn build(b: *std.Build) void {
 
     const editor = b.option(bool, "editor", "Build the editor UI") orelse true;
     const is_windows = target.result.os.tag == .windows;
-    const qt = b.option(bool, "qt", "Build the editor UI with Qt6 (use -Dqt=false for the legacy ImGui editor)") orelse !is_windows;
+    const qt = b.option(bool, "qt", "Build the editor UI with Qt6 (use -Dqt=false for the legacy ImGui editor)") orelse (target.result.os.tag == .linux);
+    if (editor and qt and target.result.os.tag != .linux) {
+        @panic("-Dqt=true is only supported on Linux for now. On Windows use -Dqt=false (the ImGui editor is the default there).");
+    }
     const game_source = b.option([]const u8, "game-source", "Game project root containing game_code/source (required when -Deditor=false)") orelse null;
     if (!editor and game_source == null) {
         @panic("-Deditor=false requires -Dgame-source=<path>");

@@ -14,6 +14,7 @@
 std::vector<std::shared_ptr<Command>> CommandManager::s_commands;
 int CommandManager::s_maxCommandCount = 100;
 int CommandManager::s_currentCommand = -1;
+Event<> CommandManager::s_onHistoryChangedEvent;
 
 void CommandManager::AddCommand(std::shared_ptr<Command> command)
 {
@@ -49,16 +50,23 @@ void CommandManager::AddCommandAndExecute(std::shared_ptr<Command> command)
 
 	AddCommand(command);
 	command->Execute();
+	s_onHistoryChangedEvent.Trigger();
 }
 
 void CommandManager::ClearCommands()
 {
+	const bool hadCommands = !s_commands.empty();
 	s_commands.clear();
 	s_currentCommand = -1;
+	if (hadCommands)
+		s_onHistoryChangedEvent.Trigger();
 }
 
 void CommandManager::ClearInGameCommands()
 {
+	const size_t oldCommandCount = s_commands.size();
+	const int oldCurrentCommand = s_currentCommand;
+
 	// Keep the cursor on the same kept command, so commands undone before playing stay undone
 	std::vector<std::shared_ptr<Command>> keptCommands;
 	int newCurrentCommand = -1;
@@ -76,6 +84,9 @@ void CommandManager::ClearInGameCommands()
 	}
 	s_commands = std::move(keptCommands);
 	s_currentCommand = newCurrentCommand;
+
+	if (s_commands.size() != oldCommandCount || s_currentCommand != oldCurrentCommand)
+		s_onHistoryChangedEvent.Trigger();
 }
 
 void CommandManager::Undo()
@@ -85,6 +96,7 @@ void CommandManager::Undo()
 	{
 		s_commands[s_currentCommand]->Undo();
 		s_currentCommand--;
+		s_onHistoryChangedEvent.Trigger();
 	}
 }
 
@@ -95,5 +107,21 @@ void CommandManager::Redo()
 	{
 		s_currentCommand++;
 		s_commands[s_currentCommand]->Redo();
+		s_onHistoryChangedEvent.Trigger();
 	}
+}
+
+Event<>& CommandManager::GetOnHistoryChangedEvent()
+{
+	return s_onHistoryChangedEvent;
+}
+
+bool CommandManager::CanUndo()
+{
+	return s_currentCommand >= 0;
+}
+
+bool CommandManager::CanRedo()
+{
+	return static_cast<int>(s_commands.size()) - 1 > s_currentCommand;
 }
