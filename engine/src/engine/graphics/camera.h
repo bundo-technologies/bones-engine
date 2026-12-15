@@ -253,9 +253,9 @@ public:
 	*/
 	[[nodiscard]] std::unique_ptr<uint8_t[]> GetRawFrameBuffer();
 
-#if defined(BONES_FLTK)
+#if defined(BONES_QT)
 	/**
-	* @brief [FLTK editor] True when this camera belongs to the editor viewport.
+	* @brief [Qt editor] True when this camera belongs to the editor viewport.
 	*/
 	[[nodiscard]] bool IsEditorCamera() const
 	{
@@ -263,7 +263,7 @@ public:
 	}
 
 	/**
-	* @brief [FLTK editor] Backend framebuffer containing the resolved frame.
+	* @brief [Qt editor] Backend framebuffer containing the resolved frame.
 	*/
 	[[nodiscard]] unsigned int GetFrameBufferId() const
 	{
@@ -275,8 +275,8 @@ protected:
 	friend class SceneMenu;
 	friend class GameMenu;
 	friend class Shader;
-#if defined(BONES_FLTK)
-	friend class EditorWindow;
+#if defined(BONES_QT)
+	friend class QtEditor;
 #endif
 	friend class ShaderOpenGL;
 	friend class ShaderRSX;

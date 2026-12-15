@@ -148,6 +148,97 @@ void RendererOpengl::Stop()
 	m_rhiDevice.reset();
 }
 
+void RendererOpengl::EnsureLineResources()
+{
+	if (m_lineProgram != 0)
+	{
+		return;
+	}
+
+	static const char* vertexSource =
+		"#version 330 core\n"
+		"layout(location = 0) in vec3 a_position;\n"
+		"uniform mat4 u_viewProjection;\n"
+		"void main() { gl_Position = u_viewProjection * vec4(a_position, 1.0); }\n";
+
+	static const char* fragmentSource =
+		"#version 330 core\n"
+		"uniform vec4 u_color;\n"
+		"out vec4 o_color;\n"
+		"void main() { o_color = u_color; }\n";
+
+	auto compile = [](GLenum type, const char* source) -> unsigned int
+	{
+		const GLuint shader = glCreateShader(type);
+		glShaderSource(shader, 1, &source, nullptr);
+		glCompileShader(shader);
+		GLint status = 0;
+		glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+		if (status == GL_FALSE)
+		{
+			char log[512] = {};
+			glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+			Debug::PrintError(std::string("[Renderer] Line shader compile error: ") + log, true);
+			glDeleteShader(shader);
+			return 0;
+		}
+		return shader;
+	};
+
+	const unsigned int vertexShader = compile(GL_VERTEX_SHADER, vertexSource);
+	const unsigned int fragmentShader = compile(GL_FRAGMENT_SHADER, fragmentSource);
+	if (vertexShader == 0 || fragmentShader == 0)
+	{
+		if (vertexShader)
+			glDeleteShader(vertexShader);
+		if (fragmentShader)
+			glDeleteShader(fragmentShader);
+		return;
+	}
+
+	m_lineProgram = glCreateProgram();
+	glAttachShader(m_lineProgram, vertexShader);
+	glAttachShader(m_lineProgram, fragmentShader);
+	glLinkProgram(m_lineProgram);
+	glDeleteShader(vertexShader);
+	glDeleteShader(fragmentShader);
+
+	GLint linked = 0;
+	glGetProgramiv(m_lineProgram, GL_LINK_STATUS, &linked);
+	if (linked == GL_FALSE)
+	{
+		char log[512] = {};
+		glGetProgramInfoLog(m_lineProgram, sizeof(log), nullptr, log);
+		Debug::PrintError(std::string("[Renderer] Line shader link error: ") + log, true);
+		glDeleteProgram(m_lineProgram);
+		m_lineProgram = 0;
+		return;
+	}
+
+	m_lineViewProjLocation = glGetUniformLocation(m_lineProgram, "u_viewProjection");
+	m_lineColorLocation = glGetUniformLocation(m_lineProgram, "u_color");
+
+	glGenVertexArrays(1, &m_lineVAO);
+	glGenBuffers(1, &m_lineVBO);
+	glBindVertexArray(m_lineVAO);
+	glBindBuffer(GL_ARRAY_BUFFER, m_lineVBO);
+	glBufferData(GL_ARRAY_BUFFER, 6 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+	glBindVertexArray(0);
+	lastUsedVAO = 0;
+}
+
+void RendererOpengl::ResetStateCache()
+{
+	lastSettings = RenderingSettings();
+	usedTexture = 0;
+	lastUsedColor = 0x00000000;
+	lastUsedColor2 = 0xFFFFFFFF;
+	lastUsedVAO = 0;
+	lastShaderIdUsedColor = 0;
+}
+
 void RendererOpengl::NewFrame()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
@@ -539,6 +630,56 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& color, RenderingSettings& settings)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if constexpr (!s_UseOpenGLFixedFunctions)
+	{
+		if (!Graphics::usedCamera)
+		{
+			return;
+		}
+
+		EnsureLineResources();
+		if (m_lineProgram == 0)
+		{
+			return;
+		}
+
+		if (settings.useDepth)
+			glEnable(GL_DEPTH_TEST);
+		else
+			glDisable(GL_DEPTH_TEST);
+
+		glDepthRange(0, 1);
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+		glUseProgram(m_lineProgram);
+		const glm::mat4& viewProjection = Graphics::usedCamera->m_viewProjectionMatrix;
+		glUniformMatrix4fv(m_lineViewProjLocation, 1, GL_FALSE, &viewProjection[0][0]);
+
+		const RGBA& vec4Color = color.GetRGBA();
+		const float colorValue[4] = { vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a };
+		glUniform4fv(m_lineColorLocation, 1, colorValue);
+
+		const float vertices[6] = { a.x, a.y, a.z, b.x, b.y, b.z };
+		glBindVertexArray(m_lineVAO);
+		glBindBuffer(GL_ARRAY_BUFFER, m_lineVBO);
+		glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
+		glDrawArrays(GL_LINES, 0, 2);
+		glBindVertexArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glUseProgram(0);
+
+		lastUsedVAO = 0;
+		usedTexture = 0;
+		lastSettings.renderingMode = MaterialRenderingMode::Transparent;
+		lastSettings.useDepth = settings.useDepth;
+		lastSettings.useLighting = false;
+		lastSettings.useTexture = false;
+		Graphics::s_currentShader = nullptr;
+		Graphics::s_currentMaterial = nullptr;
+		return;
+	}
 
 	if (settings.useDepth)
 		glEnable(GL_DEPTH_TEST);

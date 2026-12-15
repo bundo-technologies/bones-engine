@@ -47,6 +47,7 @@ public:
 	[[nodiscard]] int Init() override;
 	void Setup() override;
 	void Stop() override;
+	void ResetStateCache() override;
 	void NewFrame() override;
 	void EndFrame() override;
 	void SetViewport(int x, int y, int width, int height) override;
@@ -80,6 +81,7 @@ public:
 
 private:
 	void ApplyTextureFilters(const Texture& texture);
+	void EnsureLineResources();
 	[[nodiscard]] unsigned int CreateVertexArray();
 	void BindVertexArray(unsigned int bufferId);
 	void DeleteVertexArray(unsigned int bufferId);
@@ -106,6 +108,11 @@ private:
 	unsigned int lastUsedColor2 = 0xFFFFFFFF;
 	unsigned int lastUsedVAO = 0;
 	uint64_t lastShaderIdUsedColor = 0;
+	unsigned int m_lineProgram = 0;
+	unsigned int m_lineVAO = 0;
+	unsigned int m_lineVBO = 0;
+	int m_lineViewProjLocation = -1;
+	int m_lineColorLocation = -1;
 	RendererCapabilities m_capabilities;
 	// int GetDrawModeEnum(DrawMode drawMode);
 };

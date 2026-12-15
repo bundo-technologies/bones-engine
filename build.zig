@@ -40,16 +40,21 @@ fn createEngineModule(
     optimize: std.builtin.OptimizeMode,
     is_windows: bool,
     editor: bool,
-    fltk: bool,
+    qt: bool,
     vulkan: bool,
     game_include: ?[]const u8,
     cpp_sources: []const []const u8,
     c_sources: []const []const u8,
 ) *std.Build.Module {
+    const use_system_libstdcpp = !is_windows;
+
     const mod = b.createModule(.{
         .target = target,
         .optimize = optimize,
-        .link_libcpp = true,
+        // On Linux, match the system libstdc++ used by Qt6 and the other
+        // system C++ libraries. Zig's bundled libc++ is not ABI-compatible
+        // with them. Windows still cross-compiles with Zig's bundled libc++.
+        .link_libcpp = !use_system_libstdcpp,
         .link_libc = true,
     });
 
@@ -60,11 +65,8 @@ fn createEngineModule(
     mod.addCMacro("NOMINMAX", "1");
     mod.addCMacro("_CRT_SECURE_NO_WARNINGS", "1");
     if (editor) mod.addCMacro("EDITOR", "1");
-    if (editor and fltk) {
-        mod.addCMacro("BONES_FLTK", "1");
-        // fltheme is installed system-wide (cmake --install); its headers and
-        // static library live under /usr/local by default.
-        mod.addIncludePath(.{ .cwd_relative = "/usr/local/include" });
+    if (editor and qt) {
+        mod.addCMacro("BONES_QT", "1");
     }
     if (vulkan) mod.addCMacro("BONES_VULKAN", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
@@ -75,9 +77,33 @@ fn createEngineModule(
         mod.addCMacro("__LINUX__", "1");
     }
 
+    var cpp_flags: std.ArrayList([]const u8) = .empty;
+    const base_cpp_flags = [_][]const u8{ "-std=c++17", "-fpermissive", "-Wno-everything" };
+    for (base_cpp_flags) |flag| {
+        cpp_flags.append(b.allocator, flag) catch @panic("OOM");
+    }
+    if (use_system_libstdcpp) {
+        const gcc_version = std.mem.trim(u8, b.run(&.{ "g++", "-dumpversion" }), " \r\n\t");
+        const gcc_triple = std.mem.trim(u8, b.run(&.{ "g++", "-dumpmachine" }), " \r\n\t");
+        const cxx_include = b.fmt("/usr/include/c++/{s}", .{gcc_version});
+        const cxx_include_triple = b.fmt("/usr/include/c++/{s}/{s}", .{ gcc_version, gcc_triple });
+        for ([_][]const u8{ "-nostdinc++", "-I", cxx_include, "-I", cxx_include_triple }) |flag| {
+            cpp_flags.append(b.allocator, flag) catch @panic("OOM");
+        }
+    }
+    if (editor and qt) {
+        // Qt6's pkg-config metadata carries the include directories, required
+        // macros (QT_WIDGETS_LIB, ...) and the linux-g++ mkspec path.
+        const qt_cflags = b.run(&.{ "pkg-config", "--cflags", "Qt6Widgets", "Qt6OpenGLWidgets", "Qt6OpenGL" });
+        var qt_it = std.mem.tokenizeAny(u8, qt_cflags, " \t\r\n");
+        while (qt_it.next()) |flag| {
+            cpp_flags.append(b.allocator, flag) catch @panic("OOM");
+        }
+    }
+
     mod.addCSourceFiles(.{
         .files = cpp_sources,
-        .flags = &.{ "-std=c++17", "-fpermissive", "-Wno-everything" },
+        .flags = cpp_flags.items,
     });
     mod.addCSourceFiles(.{
         .files = c_sources,
@@ -93,13 +119,13 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const editor = b.option(bool, "editor", "Build the editor UI") orelse true;
-    const fltk = b.option(bool, "fltk", "Build the editor UI with FLTK instead of ImGui") orelse false;
+    const is_windows = target.result.os.tag == .windows;
+    const qt = b.option(bool, "qt", "Build the editor UI with Qt6 (use -Dqt=false for the legacy ImGui editor)") orelse !is_windows;
     const game_source = b.option([]const u8, "game-source", "Game project root containing game_code/source (required when -Deditor=false)") orelse null;
     if (!editor and game_source == null) {
         @panic("-Deditor=false requires -Dgame-source=<path>");
     }
 
-    const is_windows = target.result.os.tag == .windows;
     const vulkan = b.option(bool, "vulkan", "Build the Vulkan RHI backend (requires the Vulkan loader and headers)") orelse (target.result.os.tag == .linux);
 
     var cpp_sources: std.ArrayList([]const u8) = .empty;
@@ -112,11 +138,11 @@ pub fn build(b: *std.Build) void {
     dirs.append(b.allocator, EnginePaths.third_party ++ "/bullet") catch @panic("OOM");
     if (editor) {
         dirs.append(b.allocator, EnginePaths.engine_src ++ "/editor") catch @panic("OOM");
-        if (fltk) {
-            dirs.append(b.allocator, EnginePaths.engine_src ++ "/editor_fltk") catch @panic("OOM");
+        if (qt) {
+            dirs.append(b.allocator, EnginePaths.engine_src ++ "/editor_qt") catch @panic("OOM");
         }
         // The ImGui editor sources still compile while panels are ported one by
-        // one; they are simply not initialized when BONES_FLTK is set.
+        // one; they are simply not initialized when BONES_QT is set.
         dirs.append(b.allocator, EnginePaths.third_party ++ "/imgui") catch @panic("OOM");
         dirs.append(b.allocator, EnginePaths.third_party ++ "/implot") catch @panic("OOM");
         if (optimize == .debug) {
@@ -137,7 +163,7 @@ pub fn build(b: *std.Build) void {
 
     // Compile-only target: validates that every source builds for a platform
     // without requiring that platform's prebuilt libraries to be linkable.
-    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, fltk, vulkan, game_include, cpp_sources.items, c_sources.items);
+    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, game_include, cpp_sources.items, c_sources.items);
     const check = b.addLibrary(.{
         .name = "bones_engine_check",
         .root_module = check_mod,
@@ -146,7 +172,7 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "Compile the engine without linking");
     check_step.dependOn(&check.step);
 
-    const mod = createEngineModule(b, target, optimize, is_windows, editor, fltk, vulkan, game_include, cpp_sources.items, c_sources.items);
+    const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, game_include, cpp_sources.items, c_sources.items);
     const exe = b.addExecutable(.{
         .name = if (editor) "bones_editor" else "bones_runtime",
         .root_module = mod,
@@ -209,37 +235,18 @@ pub fn build(b: *std.Build) void {
         exe.root_module.linkSystemLibrary("dl", .{});
         exe.root_module.linkSystemLibrary("pthread", .{});
         if (vulkan) exe.root_module.linkSystemLibrary("vulkan", .{});
-        if (editor and fltk) {
-            // fltheme is installed system-wide by cmake --install (default
-            // prefix /usr/local). It is a static library, so its public
-            // dependencies (FLTK, cairo and X11) must be linked explicitly.
-            exe.root_module.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
-            exe.root_module.linkSystemLibrary("fltheme", .{});
-            exe.root_module.linkSystemLibrary("fltk_gl", .{});
-            exe.root_module.linkSystemLibrary("fltk", .{});
-            exe.root_module.linkSystemLibrary("cairo", .{});
-            exe.root_module.linkSystemLibrary("X11", .{});
+        // Zig's driver ignores -lstdc++; link the system C++ runtime by path.
+        const libstdcpp_path = std.mem.trim(u8, b.run(&.{ "g++", "-print-file-name=libstdc++.so.6" }), " \r\n\t");
+        const libgcc_s_path = std.mem.trim(u8, b.run(&.{ "g++", "-print-file-name=libgcc_s.so.1" }), " \r\n\t");
+        exe.root_module.addObjectFile(.{ .cwd_relative = libstdcpp_path });
+        exe.root_module.addObjectFile(.{ .cwd_relative = libgcc_s_path });
+        if (editor and qt) {
+            exe.root_module.linkSystemLibrary("Qt6OpenGLWidgets", .{});
+            exe.root_module.linkSystemLibrary("Qt6OpenGL", .{});
+            exe.root_module.linkSystemLibrary("Qt6Widgets", .{});
+            exe.root_module.linkSystemLibrary("Qt6Gui", .{});
+            exe.root_module.linkSystemLibrary("Qt6Core", .{});
             exe.root_module.linkSystemLibrary("GL", .{});
-
-            // fltheme is built with the system libstdc++, while Zig compiles
-            // the engine against its bundled libc++. Keep fltheme's std::
-            // types behind a g++-compiled bridge (theme_bridge.cc) and link
-            // the system C++ runtime explicitly.
-            const bridge = b.addSystemCommand(&.{
-                "g++", "-std=c++17", "-fPIC", "-O2", "-DBONES_FLTK=1",
-                "-I", "engine/src",
-                "-c",
-            });
-            const cairo_cflags = b.run(&.{ "pkg-config", "--cflags-only-I", "cairo" });
-            var cairo_it = std.mem.tokenizeScalar(u8, cairo_cflags, ' ');
-            while (cairo_it.next()) |flag| bridge.addArg(flag);
-            bridge.addFileArg(b.path(EnginePaths.engine_src ++ "/editor_fltk/theme_bridge.cc"));
-            bridge.addArg("-o");
-            const bridge_object = bridge.addOutputFileArg("theme_bridge.o");
-            exe.root_module.addObjectFile(bridge_object);
-
-            const libstdcpp_path = std.mem.trim(u8, b.run(&.{ "g++", "-print-file-name=libstdc++.so.6" }), " \r\n\t");
-            exe.root_module.addObjectFile(.{ .cwd_relative = libstdcpp_path });
         }
         exe.root_module.addRPathSpecial("$ORIGIN");
         b.installFile("third_party/libs/libassimp.so.5.4.3", "bin/libassimp.so.5");

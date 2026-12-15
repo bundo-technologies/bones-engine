@@ -30,8 +30,8 @@
 #include <editor/editor.h>
 #include <editor/ui/editor_ui.h>
 #include <editor/rendering/gizmo.h>
-#if defined(BONES_FLTK)
-#include <editor_fltk/editor_window.h>
+#if defined(BONES_QT)
+#include <editor_qt/qt_editor.h>
 #endif
 #endif
 
@@ -297,8 +297,8 @@ int Engine::Init(int argc, char* argv[])
 	PluginManager::Init();
 #endif
 	Gizmo::Init();
-#if defined(BONES_FLTK)
-	// The FLTK shell is created by Window::Init; ImGui is not initialized in
+#if defined(BONES_QT)
+	// The Qt shell is created by Window::Init; ImGui is not initialized in
 	// that build.
 	const int editorUiInitResult = 0;
 #else
@@ -321,7 +321,7 @@ int Engine::Init(int argc, char* argv[])
 #endif
 
 #if defined(EDITOR)
-	if (s_engineArgs.sceneSmoke || s_engineArgs.fltkDemo)
+	if (s_engineArgs.sceneSmoke || s_engineArgs.qtDemo)
 	{
 		s_smokeFrames = 0;
 		s_smokeSceneDrawn = false;
@@ -401,10 +401,10 @@ void Engine::CheckEvents()
 {
 	SCOPED_PROFILER("Engine::CheckEvents", scopeBenchmark);
 	int focusCount = 0;
-#if defined(BONES_FLTK)
-	// Let FLTK dispatch keyboard, mouse and window events. SDL is only used for
-	// gamepads in the FLTK editor.
-	EditorWindow::PollEvents();
+#if defined(BONES_QT)
+	// Let Qt dispatch keyboard, mouse and window events. SDL is only used for
+	// gamepads in the Qt editor.
+	QtEditor::PollEvents();
 	InputSystem::UpdateControllers();
 	return;
 #endif
@@ -523,9 +523,9 @@ void Engine::Loop()
 		{
 			SCOPED_PROFILER("Engine::Loop", scopeBenchmark);
 
-#if defined(BONES_FLTK)
-			// FLTK may have made another widget's context current.
-			EditorWindow::MakeCurrent();
+#if defined(BONES_QT)
+			// Qt may have made another widget's context current.
+			QtEditor::MakeCurrent();
 #endif
 
 			// Update time, inputs and network
@@ -610,8 +610,8 @@ void Engine::Loop()
 				s_canUpdateAudio = true;
 
 				// Draw
-#if defined(BONES_FLTK)
-				EditorWindow::Update();
+#if defined(BONES_QT)
+				QtEditor::Update();
 #endif
 				Graphics::Draw();
 
@@ -646,7 +646,7 @@ void Engine::Loop()
 			}
 
 #if defined(EDITOR)
-			if (s_engineArgs.sceneSmoke || s_engineArgs.fltkDemo)
+			if (s_engineArgs.sceneSmoke || s_engineArgs.qtDemo)
 			{
 				if (!s_smokeSceneDrawn)
 				{
@@ -658,7 +658,7 @@ void Engine::Loop()
 						s_smokeFrames = 0;
 						Debug::Print(s_engineArgs.sceneSmoke
 							? "-------- Scene smoke test scene drawn --------"
-							: "-------- FLTK demo scene drawn --------", true);
+							: "-------- Qt demo scene drawn --------", true);
 						if (s_engineArgs.sceneSmoke && !ValidateSceneSmokeFrame())
 						{
 							s_isRunning = false;
@@ -684,7 +684,7 @@ void Engine::Loop()
 
 		Performance::CheckIfSavingIsNeeded();
 
-#if defined(EDITOR) && !defined(BONES_FLTK)
+#if defined(EDITOR) && !defined(BONES_QT)
 		Editor::Draw();
 #endif
 		Debug::SendProfilerDataToServer();
@@ -701,7 +701,7 @@ void Engine::Stop()
 		return;
 
 	s_isRunning = true;
-#if defined(EDITOR) && !defined(BONES_FLTK)
+#if defined(EDITOR) && !defined(BONES_QT)
 	ImGui::SaveIniSettingsToDisk("imgui.ini");
 #endif
 
@@ -724,8 +724,8 @@ void Engine::Stop()
 #if defined(EDITOR)
 	Editor::Stop();
 #endif
-#if defined(BONES_FLTK)
-	EditorWindow::Stop();
+#if defined(BONES_QT)
+	QtEditor::Stop();
 #endif
 #if defined(EDITOR) && (defined(_WIN32) || defined(_WIN64))
 	PluginManager::Stop();
@@ -751,7 +751,7 @@ void Engine::Quit()
 
 	Debug::Print("-------- Quitting the game --------", true);
 
-#if defined(EDITOR) && !defined(BONES_FLTK)
+#if defined(EDITOR) && !defined(BONES_QT)
 	if (s_isRunning)
 	{
 		const bool cancelQuit = SceneManager::OnQuit(SceneManager::DialogMode::ShowDialog);
@@ -777,9 +777,9 @@ void Engine::ParseEngineArguments(int argc, char* argv[])
 			s_engineArgs.sceneSmoke = true;
 			continue;
 		}
-		if (param == "--fltk-demo")
+		if (param == "--qt-demo")
 		{
-			s_engineArgs.fltkDemo = true;
+			s_engineArgs.qtDemo = true;
 			continue;
 		}
 		const size_t equalsIndex = param.find("=");

@@ -21,7 +21,7 @@
 #include <editor/compilation/compiler.h>
 #include <editor/command/command_manager.h>
 #include <editor/ui/editor_ui.h>
-#if defined(BONES_FLTK)
+#if defined(BONES_QT)
 #include <editor/ui/editor_icons.h>
 #endif
 #include <editor/update_checker/update_checker.h>
@@ -89,8 +89,8 @@ void Editor::Init()
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
-#if defined(BONES_FLTK)
-	// The ImGui EditorUI normally loads these icons; the FLTK shell still needs
+#if defined(BONES_QT)
+	// The ImGui EditorUI normally loads these icons; the Qt shell still needs
 	// them for the gizmos drawn by the engine.
 	EditorIcons::Init();
 #endif

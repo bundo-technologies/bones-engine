@@ -134,6 +134,14 @@ public:
 	virtual void Setup() = 0;
 	virtual void Stop() = 0;
 
+	/**
+	* @brief Forget cached GL/RHI state.
+	*
+	* Qt paints the viewport in the same context and may change bound VAOs,
+	* programs or textures behind the renderer's back.
+	*/
+	virtual void ResetStateCache() {}
+
 	virtual void NewFrame() = 0;
 	virtual void EndFrame() = 0;
 	virtual void SetClearColor(const Color& color) = 0;

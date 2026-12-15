@@ -23,5 +23,5 @@ public:
 	std::string executableLocation;
 	bool runningOnDevKit = false;
 	bool sceneSmoke = false;
-	bool fltkDemo = false;
+	bool qtDemo = false;
 };

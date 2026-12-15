@@ -410,9 +410,9 @@ public:
 	*/
 	static void ShowMouse();
 
-#if defined(BONES_FLTK)
+#if defined(BONES_QT)
 	/**
-	* @brief [FLTK editor] Feed a keyboard or mouse button event into the input system.
+	* @brief [Qt editor] Feed a keyboard or mouse button event into the input system.
 	*/
 	static void FeedKey(const KeyCode keyCode, const bool pressed, const int controllerIndex = 0)
 	{

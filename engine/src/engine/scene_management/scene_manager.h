@@ -73,8 +73,8 @@ private:
 	friend class SceneMenu;
 	friend class UniqueId;
 	friend class FileExplorerMenu;
-#if defined(BONES_FLTK)
-	friend class EditorWindow;
+#if defined(BONES_QT)
+	friend class QtEditor;
 #endif
 
 	friend API std::shared_ptr<GameObject> Instantiate(const std::shared_ptr<Prefab>& prefab);

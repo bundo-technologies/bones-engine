@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: MIT
+//
+// Copyright (c) 2022-2026 Gregory Machefer (Fewnity)
+//
+// This file is part of Bones Engine
+
+#if defined(BONES_QT)
+
+#include "qt_editor.h"
+
+#include <algorithm>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include <glad/gl.h>
+
+#include <QAction>
+#include <QApplication>
+#include <QByteArray>
+#include <QCloseEvent>
+#include <QColor>
+#include <QDockWidget>
+#include <QEvent>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMouseEvent>
+#include <QOpenGLContext>
+#include <QOpenGLWidget>
+#include <QPalette>
+#include <QStyleFactory>
+#include <QSurfaceFormat>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+#include <QWidget>
+
+#include <engine/engine.h>
+#include <engine/debug/debug.h>
+#include <engine/asset_management/project_manager.h>
+#include <engine/scene_management/scene_manager.h>
+#include <engine/ui/window.h>
+#include <engine/graphics/camera.h>
+#include <engine/graphics/graphics.h>
+#include <engine/inputs/input_system.h>
+
+namespace
+{
+	QApplication* g_app = nullptr;
+	int g_qtArgc = 1;
+	char g_qtArg0[] = "bones_editor";
+	char* g_qtArgv[] = { g_qtArg0, nullptr };
+	bool g_glLoaded = false;
+
+	class QtEditorViewport;
+	class QtEditorWindow;
+	class QtInputFilter;
+
+	QtEditorWindow* g_window = nullptr;
+	QtEditorViewport* g_viewport = nullptr;
+	QtInputFilter* g_inputFilter = nullptr;
+
+	GLADapiproc QtGetProcAddress(const char* name)
+	{
+		QOpenGLContext* context = QOpenGLContext::currentContext();
+		if (!context || !name)
+		{
+			return nullptr;
+		}
+		return reinterpret_cast<GLADapiproc>(context->getProcAddress(QByteArray(name)));
+	}
+
+	bool LoadOpenGL()
+	{
+		if (g_glLoaded)
+		{
+			return true;
+		}
+
+		if (!QOpenGLContext::currentContext())
+		{
+			return false;
+		}
+
+		const int version = gladLoadGL(QtGetProcAddress);
+		g_glLoaded = version != 0;
+		return g_glLoaded;
+	}
+
+	std::shared_ptr<Camera> FindEditorCamera()
+	{
+		for (const std::weak_ptr<Camera>& weakCamera : Graphics::cameras)
+		{
+			const std::shared_ptr<Camera> camera = weakCamera.lock();
+			if (camera && camera->IsEditorCamera() && camera->IsEnabled())
+			{
+				return camera;
+			}
+		}
+
+		return Graphics::usedCamera;
+	}
+
+	KeyCode MapQtKey(const int key)
+	{
+		if (key >= Qt::Key_A && key <= Qt::Key_Z)
+		{
+			return static_cast<KeyCode>(static_cast<int>(KeyCode::A) + (key - Qt::Key_A));
+		}
+		if (key >= Qt::Key_0 && key <= Qt::Key_9)
+		{
+			return static_cast<KeyCode>(static_cast<int>(KeyCode::NUM_0) + (key - Qt::Key_0));
+		}
+		if (key >= Qt::Key_F1 && key <= Qt::Key_F12)
+		{
+			return static_cast<KeyCode>(static_cast<int>(KeyCode::F1) + (key - Qt::Key_F1));
+		}
+
+		switch (key)
+		{
+		case Qt::Key_Return:
+		case Qt::Key_Enter: return KeyCode::RETURN;
+		case Qt::Key_Escape: return KeyCode::ESCAPE;
+		case Qt::Key_Backspace: return KeyCode::BACKSPACE;
+		case Qt::Key_Tab: return KeyCode::TAB;
+		case Qt::Key_Space: return KeyCode::SPACE;
+		case Qt::Key_Delete: return KeyCode::DEL;
+		case Qt::Key_Left: return KeyCode::LEFT;
+		case Qt::Key_Right: return KeyCode::RIGHT;
+		case Qt::Key_Up: return KeyCode::UP;
+		case Qt::Key_Down: return KeyCode::DOWN;
+		case Qt::Key_Shift: return KeyCode::LEFT_SHIFT;
+		case Qt::Key_Control: return KeyCode::LEFT_CONTROL;
+		case Qt::Key_Alt: return KeyCode::LEFT_ALT;
+		case Qt::Key_Comma: return KeyCode::COMMA;
+		case Qt::Key_Period: return KeyCode::PERIOD;
+		case Qt::Key_Minus: return KeyCode::MINUS;
+		case Qt::Key_Plus: return KeyCode::PLUS;
+		case Qt::Key_Slash: return KeyCode::SLASH;
+		case Qt::Key_Semicolon: return KeyCode::SEMICOLON;
+		case Qt::Key_Equal: return KeyCode::EQUALS;
+		case Qt::Key_BracketLeft: return KeyCode::LEFTBRACKET;
+		case Qt::Key_BracketRight: return KeyCode::RIGHTBRACKET;
+		case Qt::Key_Backslash: return KeyCode::BACKSLASH;
+		case Qt::Key_QuoteLeft: return KeyCode::BACKQUOTE;
+		default: break;
+		}
+
+		return KeyCode::EMPTY;
+	}
+
+	void FeedModifiers(const QKeyEvent* event)
+	{
+		const Qt::KeyboardModifiers modifiers = event->modifiers();
+		InputSystem::FeedKey(KeyCode::LEFT_SHIFT, (modifiers & Qt::ShiftModifier) != 0);
+		InputSystem::FeedKey(KeyCode::LEFT_CONTROL, (modifiers & Qt::ControlModifier) != 0);
+		InputSystem::FeedKey(KeyCode::LEFT_ALT, (modifiers & Qt::AltModifier) != 0);
+	}
+
+	class QtInputFilter : public QObject
+	{
+	public:
+		bool eventFilter(QObject* watched, QEvent* event) override
+		{
+			(void)watched;
+			if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease)
+			{
+				return false;
+			}
+
+			const bool pressed = event->type() == QEvent::KeyPress;
+			QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+			FeedModifiers(keyEvent);
+
+			const KeyCode keyCode = MapQtKey(keyEvent->key());
+			if (keyCode != KeyCode::EMPTY)
+			{
+				InputSystem::FeedKey(keyCode, pressed);
+			}
+			return false;
+		}
+	};
+
+	class QtEditorViewport : public QOpenGLWidget
+	{
+	public:
+		explicit QtEditorViewport(QWidget* parent = nullptr)
+			: QOpenGLWidget(parent)
+		{
+			setFocusPolicy(Qt::StrongFocus);
+			setMinimumSize(320, 240);
+			setMouseTracking(true);
+		}
+
+		void initializeGL() override
+		{
+			LoadOpenGL();
+		}
+
+		void resizeGL(int w, int h) override
+		{
+			(void)w;
+			(void)h;
+			Window::SetResolution(width(), height());
+		}
+
+		void paintGL() override
+		{
+			if (!LoadOpenGL())
+			{
+				return;
+			}
+
+			const qreal ratio = devicePixelRatioF();
+			const int pixelWidth = std::max(1, static_cast<int>(width() * ratio));
+			const int pixelHeight = std::max(1, static_cast<int>(height() * ratio));
+
+			const GLuint target = static_cast<GLuint>(defaultFramebufferObject());
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
+			glViewport(0, 0, pixelWidth, pixelHeight);
+			glDisable(GL_SCISSOR_TEST);
+			glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+			const std::shared_ptr<Camera> camera = FindEditorCamera();
+			if (!camera)
+			{
+				glBindFramebuffer(GL_FRAMEBUFFER, target);
+				return;
+			}
+
+			const unsigned int frameBufferId = camera->GetFrameBufferId();
+			const int cameraWidth = camera->GetWidth();
+			const int cameraHeight = camera->GetHeight();
+			if (frameBufferId == 0 || cameraWidth <= 0 || cameraHeight <= 0)
+			{
+				glBindFramebuffer(GL_FRAMEBUFFER, target);
+				return;
+			}
+
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, frameBufferId);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
+			glReadBuffer(GL_COLOR_ATTACHMENT0);
+			glBlitFramebuffer(0, 0, cameraWidth, cameraHeight, 0, 0, pixelWidth, pixelHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			glBindFramebuffer(GL_FRAMEBUFFER, target);
+		}
+
+		void mousePressEvent(QMouseEvent* event) override
+		{
+			setFocus();
+			const QPointF position = event->position();
+			InputSystem::mousePosition = Vector2(static_cast<float>(position.x()), static_cast<float>(position.y()));
+			switch (event->button())
+			{
+			case Qt::LeftButton: InputSystem::FeedKey(KeyCode::MOUSE_LEFT, true); break;
+			case Qt::RightButton: InputSystem::FeedKey(KeyCode::MOUSE_RIGHT, true); break;
+			case Qt::MiddleButton: InputSystem::FeedKey(KeyCode::MOUSE_MIDDLE, true); break;
+			default: break;
+			}
+			event->accept();
+		}
+
+		void mouseReleaseEvent(QMouseEvent* event) override
+		{
+			switch (event->button())
+			{
+			case Qt::LeftButton: InputSystem::FeedKey(KeyCode::MOUSE_LEFT, false); break;
+			case Qt::RightButton: InputSystem::FeedKey(KeyCode::MOUSE_RIGHT, false); break;
+			case Qt::MiddleButton: InputSystem::FeedKey(KeyCode::MOUSE_MIDDLE, false); break;
+			default: break;
+			}
+			event->accept();
+		}
+
+		void mouseMoveEvent(QMouseEvent* event) override
+		{
+			const QPointF position = event->position();
+			InputSystem::mousePosition = Vector2(static_cast<float>(position.x()), static_cast<float>(position.y()));
+			event->accept();
+		}
+
+		void wheelEvent(QWheelEvent* event) override
+		{
+			InputSystem::mouseWheel += static_cast<float>(event->angleDelta().y()) / 120.0f;
+			event->accept();
+		}
+	};
+
+	class QtEditorWindow : public QMainWindow
+	{
+	public:
+		QtEditorWindow()
+		{
+			setWindowTitle("Bones Engine 0.01");
+			resize(1600, 900);
+			setMinimumSize(900, 600);
+			setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks | QMainWindow::AllowTabbedDocks);
+
+			m_viewport = new QtEditorViewport(this);
+			setCentralWidget(m_viewport);
+
+			m_hierarchy = MakeDock("Hierarchy", "GameObjects and components\narrive in M2.");
+			addDockWidget(Qt::LeftDockWidgetArea, m_hierarchy);
+			m_files = MakeDock("Files", "Project assets\narrive in M2.");
+			splitDockWidget(m_hierarchy, m_files, Qt::Vertical);
+			m_inspector = MakeDock("Inspector", "Reflection widgets\narrive in M2.");
+			addDockWidget(Qt::RightDockWidgetArea, m_inspector);
+			m_console = MakeDock("Console", "Log and timings\narrive in M4.");
+			addDockWidget(Qt::BottomDockWidgetArea, m_console);
+
+			BuildMenus();
+
+			QTimer::singleShot(0, this, [this]()
+			{
+				resizeDocks({ m_hierarchy, m_files, m_inspector }, { 320, 320, 360 }, Qt::Horizontal);
+				resizeDocks({ m_hierarchy, m_files, m_console }, { 380, 400, 220 }, Qt::Vertical);
+				m_defaultState = saveState();
+			});
+		}
+
+		QtEditorViewport* viewport() const
+		{
+			return m_viewport;
+		}
+
+		void SaveCurrentScene()
+		{
+			QtEditor::SaveCurrentScene();
+		}
+
+	protected:
+		void closeEvent(QCloseEvent* event) override
+		{
+			Engine::Quit();
+			event->accept();
+		}
+
+	private:
+		QDockWidget* MakeDock(const QString& title, const QString& text)
+		{
+			QDockWidget* dock = new QDockWidget(title, this);
+			dock->setObjectName(title);
+			dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+			dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
+
+			QLabel* label = new QLabel(text, dock);
+			label->setAlignment(Qt::AlignCenter);
+			label->setWordWrap(true);
+			label->setMargin(12);
+			dock->setWidget(label);
+
+			return dock;
+		}
+
+		QAction* AddAction(QMenu* menu, const QString& text, const QKeySequence& shortcut, std::function<void()> callback)
+		{
+			QAction* action = menu->addAction(text);
+			if (!shortcut.isEmpty())
+			{
+				action->setShortcut(shortcut);
+			}
+			connect(action, &QAction::triggered, this, [callback]() { callback(); });
+			return action;
+		}
+
+		void BuildMenus()
+		{
+			QMenu* fileMenu = menuBar()->addMenu("&File");
+			AddAction(fileMenu, "&New Project...", QKeySequence::New, [this]() { NewProject(); });
+			AddAction(fileMenu, "&Open Project...", QKeySequence::Open, [this]() { OpenProject(); });
+			AddAction(fileMenu, "&Save Scene", QKeySequence::Save, [this]() { SaveCurrentScene(); });
+			fileMenu->addSeparator();
+			AddAction(fileMenu, "&Quit", QKeySequence::Quit, []() { Engine::Quit(); });
+
+			QMenu* viewMenu = menuBar()->addMenu("&View");
+			AddAction(viewMenu, "&Reset Layout", QKeySequence(), [this]() { ResetLayout(); });
+			viewMenu->addSeparator();
+			QAction* toggleHierarchy = m_hierarchy->toggleViewAction();
+			toggleHierarchy->setText("&Hierarchy");
+			viewMenu->addAction(toggleHierarchy);
+			QAction* toggleFiles = m_files->toggleViewAction();
+			toggleFiles->setText("&Files");
+			viewMenu->addAction(toggleFiles);
+			QAction* toggleInspector = m_inspector->toggleViewAction();
+			toggleInspector->setText("&Inspector");
+			viewMenu->addAction(toggleInspector);
+			QAction* toggleConsole = m_console->toggleViewAction();
+			toggleConsole->setText("&Console");
+			viewMenu->addAction(toggleConsole);
+		}
+
+		std::string ChooseDirectory(const QString& title) const
+		{
+			const QString directory = QFileDialog::getExistingDirectory(const_cast<QtEditorWindow*>(this), title);
+			if (directory.isEmpty())
+			{
+				return std::string();
+			}
+
+			std::string path = directory.toStdString();
+			if (!path.empty() && path.back() != '/' && path.back() != '\\')
+			{
+				path += '/';
+			}
+			return path;
+		}
+
+		void NewProject()
+		{
+			bool accepted = false;
+			const QString name = QInputDialog::getText(this, "New Project", "Project name:", QLineEdit::Normal, "MyProject", &accepted);
+			if (!accepted || name.isEmpty())
+			{
+				return;
+			}
+
+			const std::string folder = ChooseDirectory("Choose the project folder");
+			if (folder.empty())
+			{
+				return;
+			}
+
+			if (ProjectManager::CreateProject(name.toStdString(), folder))
+			{
+				Debug::Print("-------- Project created --------", true);
+			}
+			else
+			{
+				Debug::PrintError("-------- Failed to create the project --------", true);
+			}
+			Window::UpdateWindowTitle();
+		}
+
+		void OpenProject()
+		{
+			const std::string folder = ChooseDirectory("Open a Bones project");
+			if (folder.empty())
+			{
+				return;
+			}
+
+			if (ProjectManager::LoadProject(folder) == ProjectLoadingErrors::Success)
+			{
+				Debug::Print("-------- Project loaded --------", true);
+			}
+			else
+			{
+				Debug::PrintError("-------- Failed to load the project --------", true);
+			}
+			Window::UpdateWindowTitle();
+		}
+
+		void ResetLayout()
+		{
+			if (!m_defaultState.isEmpty())
+			{
+				restoreState(m_defaultState);
+			}
+			else
+			{
+				resizeDocks({ m_hierarchy, m_files, m_inspector }, { 320, 320, 360 }, Qt::Horizontal);
+				resizeDocks({ m_hierarchy, m_files, m_console }, { 380, 400, 220 }, Qt::Vertical);
+			}
+		}
+
+		QtEditorViewport* m_viewport = nullptr;
+		QDockWidget* m_hierarchy = nullptr;
+		QDockWidget* m_files = nullptr;
+		QDockWidget* m_inspector = nullptr;
+		QDockWidget* m_console = nullptr;
+		QByteArray m_defaultState;
+	};
+
+	void ApplyDarkPalette()
+	{
+		QApplication::setStyle(QStyleFactory::create("Fusion"));
+
+		QPalette palette;
+		palette.setColor(QPalette::Window, QColor(40, 42, 45));
+		palette.setColor(QPalette::WindowText, QColor(220, 220, 220));
+		palette.setColor(QPalette::Base, QColor(30, 31, 33));
+		palette.setColor(QPalette::AlternateBase, QColor(46, 48, 51));
+		palette.setColor(QPalette::ToolTipBase, QColor(50, 50, 50));
+		palette.setColor(QPalette::ToolTipText, QColor(230, 230, 230));
+		palette.setColor(QPalette::Text, QColor(220, 220, 220));
+		palette.setColor(QPalette::Button, QColor(49, 51, 55));
+		palette.setColor(QPalette::ButtonText, QColor(220, 220, 220));
+		palette.setColor(QPalette::BrightText, Qt::red);
+		palette.setColor(QPalette::Highlight, QColor(61, 174, 233));
+		palette.setColor(QPalette::HighlightedText, QColor(20, 20, 20));
+		palette.setColor(QPalette::Disabled, QPalette::Text, QColor(120, 120, 120));
+		palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(120, 120, 120));
+		qApp->setPalette(palette);
+	}
+}
+
+int QtEditor::Init()
+{
+	QSurfaceFormat format;
+	format.setRenderableType(QSurfaceFormat::OpenGL);
+	format.setProfile(QSurfaceFormat::CoreProfile);
+	format.setVersion(3, 3);
+	format.setDepthBufferSize(24);
+	format.setStencilBufferSize(8);
+	// The widget target stays single-sampled: cameras already resolve their own
+	// MSAA render targets, and blitting MSAA to the widget FBO must not mix
+	// sample counts (8x camera vs 4x widget would be invalid).
+	format.setSamples(0);
+	QSurfaceFormat::setDefaultFormat(format);
+
+	g_app = new QApplication(g_qtArgc, g_qtArgv);
+	ApplyDarkPalette();
+
+	g_window = new QtEditorWindow();
+	g_viewport = g_window->viewport();
+	g_window->show();
+	QApplication::processEvents();
+
+	g_viewport->makeCurrent();
+	if (!LoadOpenGL())
+	{
+		Debug::PrintError("[QtEditor] Failed to initialize OpenGL functions", true);
+		return -1;
+	}
+
+	g_inputFilter = new QtInputFilter();
+	g_app->installEventFilter(g_inputFilter);
+
+	Window::SetResolution(g_viewport->width(), g_viewport->height());
+	Debug::Print("-------- Qt editor window initiated --------", true);
+	return 0;
+}
+
+void QtEditor::Stop()
+{
+	if (g_app && g_inputFilter)
+	{
+		g_app->removeEventFilter(g_inputFilter);
+	}
+	delete g_inputFilter;
+	g_inputFilter = nullptr;
+
+	if (g_window)
+	{
+		g_window->hide();
+		delete g_window;
+	}
+	g_window = nullptr;
+	g_viewport = nullptr;
+
+	delete g_app;
+	g_app = nullptr;
+	g_glLoaded = false;
+}
+
+void QtEditor::PollEvents()
+{
+	if (g_app)
+	{
+		QApplication::processEvents(QEventLoop::AllEvents, 0);
+	}
+}
+
+void QtEditor::MakeCurrent()
+{
+	if (g_viewport)
+	{
+		g_viewport->makeCurrent();
+	}
+}
+
+void QtEditor::Update()
+{
+	if (!g_viewport)
+	{
+		return;
+	}
+
+	// processEvents() above may have painted the QOpenGLWidget and released
+	// its context; the engine is about to issue GL calls.
+	g_viewport->makeCurrent();
+
+	// Qt paints in the same context and can leave its own VAO/program/texture
+	// bound; drop the legacy renderer's caches before the engine draws.
+	Engine::GetRenderer().ResetStateCache();
+
+	const qreal ratio = g_viewport->devicePixelRatioF();
+	const int width = std::max(1, static_cast<int>(g_viewport->width() * ratio));
+	const int height = std::max(1, static_cast<int>(g_viewport->height() * ratio));
+
+	const std::shared_ptr<Camera> camera = FindEditorCamera();
+	if (camera)
+	{
+		camera->ChangeFrameBufferSize(Vector2Int(width, height));
+	}
+
+	g_viewport->update();
+}
+
+void QtEditor::Present()
+{
+	if (g_viewport)
+	{
+		g_viewport->update();
+	}
+	if (g_app)
+	{
+		QApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 0);
+	}
+}
+
+void QtEditor::SetTitle(const std::string& title)
+{
+	if (g_window)
+	{
+		g_window->setWindowTitle(QString::fromStdString(title));
+	}
+}
+
+void QtEditor::SetFullScreen(bool enable)
+{
+	if (!g_window)
+	{
+		return;
+	}
+
+	if (enable)
+	{
+		g_window->showFullScreen();
+	}
+	else
+	{
+		g_window->showNormal();
+	}
+}
+
+void QtEditor::SaveCurrentScene()
+{
+	if (!ProjectManager::IsProjectLoaded())
+	{
+		return;
+	}
+
+	SceneManager::SaveScene(SaveSceneType::SaveSceneToFile);
+	Window::UpdateWindowTitle();
+}
+
+int QtEditor::GetWidth()
+{
+	return g_viewport ? g_viewport->width() : 0;
+}
+
+int QtEditor::GetHeight()
+{
+	return g_viewport ? g_viewport->height() : 0;
+}
+
+bool QtEditor::IsOpen()
+{
+	return g_window != nullptr && g_window->isVisible();
+}
+
+#endif
