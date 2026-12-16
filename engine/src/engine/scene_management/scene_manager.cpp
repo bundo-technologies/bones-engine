@@ -23,6 +23,7 @@
 #include <engine/ui/window.h>
 #include <engine/graphics/graphics.h>
 #include <engine/graphics/camera.h>
+#include <engine/graphics/iDrawable.h>
 #include <engine/game_elements/prefab.h>
 #include <engine/physics/physics_manager.h>
 #include <engine/tools/template_utils.h>
@@ -811,6 +812,27 @@ void SceneManager::ClearScene()
 	GameplayManager::gameObjectCount = 0;
 	WorldPartitionner::ClearWorld();
 	Graphics::DeleteAllDrawables();
+#if defined(EDITOR)
+	// DeleteAllDrawables() also unregisters the drawables of editor-only
+	// GameObjects (editor camera, smoke cube, ...) that survive the scene clear
+	// because they live in GameplayManager::gameObjectsEditor. Register them
+	// again so they keep being rendered after a scene load.
+	for (const std::shared_ptr<GameObject>& editorGameObject : GameplayManager::gameObjectsEditor)
+	{
+		if (!editorGameObject)
+			continue;
+
+		const uint32_t componentCount = editorGameObject->GetComponentCount();
+		for (uint32_t componentIndex = 0; componentIndex < componentCount; componentIndex++)
+		{
+			const std::shared_ptr<Component> component = editorGameObject->GetComponent(static_cast<int>(componentIndex));
+			if (const std::shared_ptr<IDrawable> drawable = std::dynamic_pointer_cast<IDrawable>(component))
+			{
+				Graphics::AddDrawable(drawable.get());
+			}
+		}
+	}
+#endif
 	Graphics::usedCamera.reset();
 	size_t cameraCount = Graphics::cameras.size();
 	for (size_t i = 0; i < cameraCount; i++)

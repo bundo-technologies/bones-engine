@@ -351,6 +351,15 @@ void Camera::UpdateFrameBuffer()
 	desc.debugName = "Camera";
 
 	m_renderTarget = device->CreateRenderTarget(desc);
+	if (!m_renderTarget && desc.sampleCount > 1)
+	{
+		// A driver may advertise MSAA but reject it for this format/depth
+		// combination: fall back to a single-sampled target instead of
+		// leaving the camera without a framebuffer.
+		Debug::PrintWarning("[Camera::UpdateFrameBuffer] Multisampled render target not created, falling back to a single sample", true);
+		desc.sampleCount = 1;
+		m_renderTarget = device->CreateRenderTarget(desc);
+	}
 	if (!m_renderTarget)
 	{
 		Debug::PrintError("[Camera::UpdateFrameBuffer] Render target not created", true);

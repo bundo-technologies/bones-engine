@@ -8,6 +8,8 @@
 
 #include <QWidget>
 
+#include <memory>
+
 class QScrollArea;
 
 /**
@@ -37,4 +39,7 @@ private:
 	QWidget* m_content = nullptr;
 	bool m_refreshing = false;
 	bool m_refreshScheduled = false;
+	// Set just before a command issued by an inspector widget; the history
+	// event it triggers must not rebuild the widget that is being edited.
+	std::shared_ptr<bool> m_skipHistoryRefresh = std::make_shared<bool>(false);
 };

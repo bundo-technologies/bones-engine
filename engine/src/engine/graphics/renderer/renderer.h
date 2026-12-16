@@ -137,8 +137,14 @@ public:
 	/**
 	* @brief Forget cached GL/RHI state.
 	*
-	* Qt paints the viewport in the same context and may change bound VAOs,
-	* programs or textures behind the renderer's back.
+	* Call this after anything painted in the same context behind the
+	* renderer's back (the Qt viewport) or after the context state became
+	* unknown: the next draw re-applies every setting instead of trusting
+	* its cache.
+	*
+	* This only resynchronizes state, not GL object names. After a real
+	* context loss the renderer must be stopped and set up again so its
+	* resources can be recreated.
 	*/
 	virtual void ResetStateCache() {}
 

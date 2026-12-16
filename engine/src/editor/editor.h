@@ -48,6 +48,16 @@ class Texture;
 template<typename... Args>
 class Event;
 
+/**
+* @brief Where a GameObject is moved relative to a target GameObject
+*/
+enum class GameObjectMoveMode
+{
+	Reparent, // As a child of the target (appended to its children)
+	Before,   // As a sibling just before the target
+	After,    // As a sibling just after the target
+};
+
 class Editor
 {
 public:
@@ -83,6 +93,29 @@ public:
 	* @brief Create an Empty GameObject and set his parent and his child
 	*/
 	static void CreateEmptyParent();
+
+	/**
+	* @brief Move a GameObject relative to a target GameObject
+	* @param droppedGameObject GameObject to move
+	* @param target Target GameObject
+	* @param mode Where to move the GameObject
+	* @return True if the move is valid (the GameObject may already be at this position)
+	*/
+	static bool MoveGameObject(const std::shared_ptr<GameObject>& droppedGameObject, const std::shared_ptr<GameObject>& target, GameObjectMoveMode mode);
+
+	/**
+	* @brief Move a GameObject into a parent at a specific index (-1 to append)
+	* @param droppedGameObject GameObject to move
+	* @param newParent New parent (nullptr for the scene root)
+	* @param newIndex Index in the new parent's list, or in GameplayManager::gameObjects for the root
+	* @return True if the move is valid (the GameObject may already be at this position)
+	*/
+	static bool MoveGameObject(const std::shared_ptr<GameObject>& droppedGameObject, const std::shared_ptr<GameObject>& newParent, int newIndex);
+
+	/**
+	* @brief Delete all the selected GameObjects (and their children)
+	*/
+	static void DeleteSelectedGameObjects();
 
 	/**
 	* @brief Create a new file with the given name and type

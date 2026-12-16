@@ -31,10 +31,13 @@ public:
 private:
 	void ScheduleRefresh();
 	void Refresh();
+	[[nodiscard]] bool IsRenaming() const;
 	void SyncSelectionFromEditor();
 	void AddGameObject(QTreeWidgetItem* parentItem, const std::shared_ptr<GameObject>& gameObject, int depth);
 
 	void OnTreeSelectionChanged();
+	void OnItemDoubleClicked(QTreeWidgetItem* item, int column);
+	void OnItemChanged(QTreeWidgetItem* item, int column);
 	void OnContextMenu(const QPoint& position);
 
 	void OnSelectionChanged();

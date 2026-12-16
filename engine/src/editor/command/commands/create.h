@@ -59,3 +59,33 @@ private:
 
 //----------------------------------------------------------------------------
 //----------------------------------------------------------------------------
+
+//----------------------------------------------------------------------------
+//----------------------------------------------------------------------------
+
+/**
+* @brief Move a GameObject into a parent list at a specific index, with undo/redo
+*/
+class InspectorMoveGameObjectCommand : public Command
+{
+public:
+	InspectorMoveGameObjectCommand() = delete;
+	InspectorMoveGameObjectCommand(const std::shared_ptr<GameObject>& movedGameObject, const std::shared_ptr<GameObject>& newParent, int newIndex);
+	void Execute() override;
+	void Undo() override;
+
+	/**
+	* @brief Get the order index of a GameObject in its parent children list (or in GameplayManager::gameObjects for the root)
+	* @return The index, or -1 if not found
+	*/
+	[[nodiscard]] static int FindGameObjectOrderIndex(const std::shared_ptr<GameObject>& gameObject, const std::shared_ptr<GameObject>& parent);
+
+private:
+	[[nodiscard]] bool Apply(uint64_t parentId, int index);
+
+	uint64_t m_movedGameObjectId = 0;
+	uint64_t m_newParentId = 0;
+	int m_newIndex = -1;
+	uint64_t m_oldParentId = 0;
+	int m_oldIndex = -1;
+};

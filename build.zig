@@ -2,8 +2,8 @@ const std = @import("std");
 
 const EnginePaths = struct {
     // Source directories are walked at configure time, so a new file needs
-    // this script or its cache to change before it is compiled.
-    // (Bump: Qt panel sources added in M2.)
+    // this script (or its cache) to change before it is compiled. Any edit to
+    // this file re-runs the configure step and picks up new sources.
     const engine_src = "engine/src";
     const third_party = "third_party";
     const app_src = "app/src";

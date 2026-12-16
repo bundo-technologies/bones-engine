@@ -10,6 +10,7 @@
 
 #include <glad/gl.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -74,6 +75,27 @@ bool GetAttributeFormat(Format format, GLint& components, GLenum& type, bool& no
 	default:
 		return false;
 	}
+}
+
+/**
+ * @brief Clamp a requested sample count to what the current context supports.
+ *
+ * GL_MAX_SAMPLES exists since GL 3.0. The result is the largest power of two
+ * not above the driver limit and never above 8, or 1 when the query fails or
+ * multisampling is unsupported.
+ */
+uint32_t ClampSampleCount(uint32_t requested)
+{
+	if (requested <= 1)
+		return 1;
+
+	GLint maxSamples = 0;
+	glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+	uint32_t supported = 1;
+	while (supported < 8 && supported * 2 <= static_cast<uint32_t>(std::max<GLint>(maxSamples, 1)))
+		supported *= 2;
+
+	return std::min(requested, supported);
 }
 
 GLenum ToGLTopology(Topology topology)
@@ -220,6 +242,7 @@ public:
 		TextureFormatInfo info;
 		if (m_desc.width == 0 || m_desc.height == 0 || !GetTextureFormatInfo(m_desc.format, info))
 			return false;
+		m_desc.sampleCount = ClampSampleCount(m_desc.sampleCount);
 		if (m_desc.sampleCount == 0 || (m_desc.sampleCount > 1 && (m_desc.sampleCount & (m_desc.sampleCount - 1)) != 0))
 			return false;
 
@@ -294,6 +317,9 @@ public:
 	{
 		if (m_desc.width == 0 || m_desc.height == 0)
 			return false;
+		// Keep the stored description, the attached textures, the resolve
+		// texture and the framebuffer sample counts coherent.
+		m_desc.sampleCount = ClampSampleCount(m_desc.sampleCount);
 		if (m_desc.sampleCount == 0 || (m_desc.sampleCount > 1 && (m_desc.sampleCount & (m_desc.sampleCount - 1)) != 0))
 			return false;
 

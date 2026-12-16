@@ -8,6 +8,7 @@
 
 #include "editor.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <thread>
 
@@ -354,19 +355,7 @@ void Editor::Update()
 #endif
 			if (canDeleteSelectedGameObjects)
 			{
-				// Only delete the top-most selected GameObjects, deleting a child with its parent would recreate the child twice on undo (with the same ids)
-				std::vector<std::shared_ptr<GameObject>> selectedGameObjectsToCheck;
-				for (const std::weak_ptr<GameObject>& currentGameObject : s_selectedGameObjects)
-				{
-					selectedGameObjectsToCheck.push_back(currentGameObject.lock());
-				}
-				const std::vector<std::shared_ptr<GameObject>> gameObjectsToDelete = RemoveChildren(selectedGameObjectsToCheck);
-				for (const std::shared_ptr<GameObject>& gameObjectToDelete : gameObjectsToDelete)
-				{
-					auto command = std::make_shared<InspectorDeleteGameObjectCommand>(*gameObjectToDelete);
-					CommandManager::AddCommandAndExecute(command);
-				}
-				ClearSelectedGameObjects();
+				DeleteSelectedGameObjects();
 			}
 		}
 
@@ -613,6 +602,89 @@ void Editor::CreateEmptyParent()
 
 	auto command = std::make_shared<InspectorCreateGameObjectCommand>(s_selectedGameObjects, CreateGameObjectMode::CreateParent);
 	CommandManager::AddCommandAndExecute(command);
+}
+
+bool Editor::MoveGameObject(const std::shared_ptr<GameObject>& droppedGameObject, const std::shared_ptr<GameObject>& target, GameObjectMoveMode mode)
+{
+	if (!droppedGameObject || !target || droppedGameObject == target)
+		return false;
+
+	// A GameObject cannot be moved into itself or into one of its children
+	if (droppedGameObject->IsParentOf(target))
+		return false;
+
+	if (mode == GameObjectMoveMode::Reparent)
+		return MoveGameObject(droppedGameObject, target, -1);
+
+	const std::shared_ptr<GameObject> parent = target->GetParent().lock();
+	if (parent == droppedGameObject)
+		return false;
+
+	const int targetIndex = InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(target, parent);
+	if (targetIndex == -1)
+		return false;
+
+	return MoveGameObject(droppedGameObject, parent, mode == GameObjectMoveMode::Before ? targetIndex : targetIndex + 1);
+}
+
+bool Editor::MoveGameObject(const std::shared_ptr<GameObject>& droppedGameObject, const std::shared_ptr<GameObject>& newParent, int newIndex)
+{
+	if (!droppedGameObject)
+		return false;
+
+	if (newParent && (newParent == droppedGameObject || droppedGameObject->IsParentOf(newParent)))
+		return false;
+
+	const std::shared_ptr<GameObject> oldParent = droppedGameObject->GetParent().lock();
+	const int oldIndex = InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(droppedGameObject, oldParent);
+	if (oldIndex == -1)
+		return false;
+
+	const int listSize = newParent ? static_cast<int>(newParent->GetChildrenCount()) : static_cast<int>(GameplayManager::gameObjects.size());
+	int insertionIndex = newIndex < 0 ? listSize : newIndex;
+	insertionIndex = std::max(0, std::min(insertionIndex, listSize));
+
+	// The command removes the GameObject before inserting it: an index after
+	// the old position shifts by one.
+	if (newParent)
+	{
+		if (oldParent == newParent && oldIndex < insertionIndex)
+			insertionIndex--;
+	}
+	else
+	{
+		const int absoluteIndex = InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(droppedGameObject, nullptr);
+		if (absoluteIndex != -1 && absoluteIndex < insertionIndex)
+			insertionIndex--;
+	}
+
+	if (oldParent == newParent && oldIndex == insertionIndex)
+		return true;
+
+	const std::shared_ptr<InspectorMoveGameObjectCommand> command = std::make_shared<InspectorMoveGameObjectCommand>(droppedGameObject, newParent, insertionIndex);
+	CommandManager::AddCommandAndExecute(command);
+	return true;
+}
+
+void Editor::DeleteSelectedGameObjects()
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	// Only delete the top-most selected GameObjects, deleting a child with its parent would recreate the child twice on undo (with the same ids)
+	std::vector<std::shared_ptr<GameObject>> selectedGameObjectsToCheck;
+	selectedGameObjectsToCheck.reserve(s_selectedGameObjects.size());
+	for (const std::weak_ptr<GameObject>& currentGameObject : s_selectedGameObjects)
+	{
+		selectedGameObjectsToCheck.push_back(currentGameObject.lock());
+	}
+
+	const std::vector<std::shared_ptr<GameObject>> gameObjectsToDelete = RemoveChildren(selectedGameObjectsToCheck);
+	for (const std::shared_ptr<GameObject>& gameObjectToDelete : gameObjectsToDelete)
+	{
+		auto command = std::make_shared<InspectorDeleteGameObjectCommand>(*gameObjectToDelete);
+		CommandManager::AddCommandAndExecute(command);
+	}
+	ClearSelectedGameObjects();
 }
 
 void Editor::SetSelectedFileReference(const std::shared_ptr<FileReference>& fileReference)

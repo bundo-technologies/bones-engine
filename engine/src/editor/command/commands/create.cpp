@@ -6,6 +6,10 @@
 
 #include "create.h"
 
+#include <engine/accessors/acc_gameobject.h>
+#include <engine/game_elements/gameplay_manager.h>
+#include <engine/debug/debug.h>
+
 //----------------------------------------------------------------------------
 //----------------------------------------------------------------------------
 
@@ -219,3 +223,133 @@ void InspectorCreateGameObjectCommand::Undo()
 
 //----------------------------------------------------------------------------
 //----------------------------------------------------------------------------
+
+//----------------------------------------------------------------------------
+//----------------------------------------------------------------------------
+
+InspectorMoveGameObjectCommand::InspectorMoveGameObjectCommand(const std::shared_ptr<GameObject>& movedGameObject, const std::shared_ptr<GameObject>& newParent, int newIndex)
+{
+	XASSERT(movedGameObject != nullptr, "[InspectorMoveGameObjectCommand] movedGameObject is nullptr");
+
+	m_movedGameObjectId = movedGameObject->GetUniqueId();
+	m_newParentId = newParent ? newParent->GetUniqueId() : 0;
+	m_newIndex = newIndex;
+
+	const std::shared_ptr<GameObject> oldParent = movedGameObject->GetParent().lock();
+	m_oldParentId = oldParent ? oldParent->GetUniqueId() : 0;
+	m_oldIndex = FindGameObjectOrderIndex(movedGameObject, oldParent);
+}
+
+int InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(const std::shared_ptr<GameObject>& gameObject, const std::shared_ptr<GameObject>& parent)
+{
+	if (!gameObject)
+		return -1;
+
+	if (parent)
+	{
+		GameObjectAccessor accessor(parent);
+		std::vector<std::weak_ptr<GameObject>>& children = accessor.GetChildren();
+		const size_t childCount = children.size();
+		for (size_t i = 0; i < childCount; i++)
+		{
+			if (children[i].lock() == gameObject)
+				return static_cast<int>(i);
+		}
+	}
+	else
+	{
+		const std::vector<std::shared_ptr<GameObject>>& gameObjects = GameplayManager::gameObjects;
+		const size_t gameObjectCount = gameObjects.size();
+		for (size_t i = 0; i < gameObjectCount; i++)
+		{
+			if (gameObjects[i] == gameObject)
+				return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
+{
+	const std::shared_ptr<GameObject> movedGameObject = FindGameObjectById(m_movedGameObjectId);
+	if (!movedGameObject || !IsValid(movedGameObject))
+		return false;
+
+	std::shared_ptr<GameObject> parent;
+	if (parentId != 0)
+	{
+		parent = FindGameObjectById(parentId);
+		if (!parent || !IsValid(parent))
+		{
+			Debug::PrintError("[InspectorMoveGameObjectCommand] The target parent no longer exists", true);
+			return false;
+		}
+	}
+
+	if (parent == movedGameObject)
+		return false;
+
+	const std::shared_ptr<GameObject> currentParent = movedGameObject->GetParent().lock();
+	if (currentParent != parent)
+		movedGameObject->SetParent(parent);
+
+	if (parent)
+	{
+		GameObjectAccessor accessor(parent);
+		std::vector<std::weak_ptr<GameObject>>& children = accessor.GetChildren();
+
+		for (size_t i = 0; i < children.size(); i++)
+		{
+			if (children[i].lock() == movedGameObject)
+			{
+				children.erase(children.begin() + i);
+				break;
+			}
+		}
+
+		int insertionIndex = index;
+		if (insertionIndex < 0)
+			insertionIndex = 0;
+		if (insertionIndex > static_cast<int>(children.size()))
+			insertionIndex = static_cast<int>(children.size());
+
+		children.insert(children.begin() + insertionIndex, movedGameObject);
+		accessor.SetChildrenCount(static_cast<int>(children.size()));
+	}
+	else
+	{
+		std::vector<std::shared_ptr<GameObject>>& gameObjects = GameplayManager::gameObjects;
+
+		for (size_t i = 0; i < gameObjects.size(); i++)
+		{
+			if (gameObjects[i] == movedGameObject)
+			{
+				gameObjects.erase(gameObjects.begin() + i);
+				break;
+			}
+		}
+
+		int insertionIndex = index;
+		if (insertionIndex < 0)
+			insertionIndex = 0;
+		if (insertionIndex > static_cast<int>(gameObjects.size()))
+			insertionIndex = static_cast<int>(gameObjects.size());
+
+		gameObjects.insert(gameObjects.begin() + insertionIndex, movedGameObject);
+		GameplayManager::gameObjectCount = static_cast<int>(gameObjects.size());
+	}
+
+	return true;
+}
+
+void InspectorMoveGameObjectCommand::Execute()
+{
+	if (Apply(m_newParentId, m_newIndex))
+		SceneManager::SetIsSceneDirty(true);
+}
+
+void InspectorMoveGameObjectCommand::Undo()
+{
+	if (Apply(m_oldParentId, m_oldIndex))
+		SceneManager::SetIsSceneDirty(true);
+}

@@ -22,6 +22,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFont>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -72,17 +73,19 @@ namespace
 	{
 		ReflectiveDataToDraw data;
 		std::shared_ptr<void> keepAlive;
+		std::shared_ptr<bool> skipHistoryRefresh;
 		bool readOnly = false;
 		int depth = 0;
 	};
 
-	ReflectiveFieldContext MakeContext(ReflectiveDataToDraw::OwnerTypeEnum ownerType, uint64_t ownerId, std::shared_ptr<void> keepAlive)
+	ReflectiveFieldContext MakeContext(ReflectiveDataToDraw::OwnerTypeEnum ownerType, uint64_t ownerId, std::shared_ptr<void> keepAlive, const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		ReflectiveFieldContext context;
 		context.data.ownerType = ownerType;
 		context.data.ownerUniqueId = ownerId;
 		context.data.platform = AssetPlatform::AP_Standalone;
 		context.keepAlive = std::move(keepAlive);
+		context.skipHistoryRefresh = skipHistoryRefresh;
 		return context;
 	}
 
@@ -145,6 +148,10 @@ namespace
 		// The command keeps the JSON snapshot of the whole root ReflectiveData,
 		// so context.data must still contain the root entry in its stack.
 		auto command = std::make_shared<ReflectiveChangeValueCommand<T>>(context.data, &value, value, newValue);
+		if (context.skipHistoryRefresh)
+		{
+			*context.skipHistoryRefresh = true;
+		}
 		CommandManager::AddCommandAndExecute(command);
 	}
 
@@ -156,7 +163,8 @@ namespace
 		rowLayout->setContentsMargins(0, 0, 0, 0);
 
 		QLabel* nameLabel = new QLabel(label, row);
-		nameLabel->setMinimumWidth(150);
+		nameLabel->setMinimumWidth(90);
+		nameLabel->setWordWrap(true);
 		rowLayout->addWidget(nameLabel);
 
 		if (context.readOnly)
@@ -220,10 +228,14 @@ namespace
 		rowLayout->setContentsMargins(0, 0, 0, 0);
 
 		QLabel* nameLabel = new QLabel(label, row);
-		nameLabel->setMinimumWidth(150);
+		nameLabel->setMinimumWidth(90);
+		nameLabel->setWordWrap(true);
 		rowLayout->addWidget(nameLabel);
 
 		QComboBox* comboBox = new QComboBox(row);
+		comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		comboBox->setMinimumContentsLength(8);
+		comboBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 		const std::map<uint64_t, std::vector<EnumValueName>>& enumLists = EnumHelper::GetEnumStringsLists();
 		const auto enumList = enumLists.find(enumType);
 		if (enumList != enumLists.end())
@@ -343,12 +355,14 @@ namespace
 							}
 						}
 						QLabel* fileLabel = new QLabel(label + ": " + fileName, parent);
+						fileLabel->setWordWrap(true);
 						fileLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 						layout->addWidget(fileLabel);
 					}
 					else
 					{
 						QLabel* unsupportedLabel = new QLabel(label + ": (unsupported)", parent);
+						unsupportedLabel->setWordWrap(true);
 						unsupportedLabel->setEnabled(false);
 						layout->addWidget(unsupportedLabel);
 					}
@@ -359,10 +373,14 @@ namespace
 	}
 
 	void AddVector3Editor(QVBoxLayout* layout, QWidget* parent, const QString& label, const Vector3& initialValue,
-		std::function<Vector3()> currentValue, std::function<void(const Vector3&, const Vector3&)> apply)
+		std::function<Vector3()> currentValue, std::function<void(const Vector3&, const Vector3&)> apply,
+		const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		QGroupBox* groupBox = new QGroupBox(label, parent);
-		QHBoxLayout* groupLayout = new QHBoxLayout(groupBox);
+		QGridLayout* groupLayout = new QGridLayout(groupBox);
+		groupLayout->setContentsMargins(4, 4, 4, 4);
+		groupLayout->setHorizontalSpacing(4);
+		groupLayout->setVerticalSpacing(2);
 
 		QDoubleSpinBox* xSpinBox = new QDoubleSpinBox(groupBox);
 		QDoubleSpinBox* ySpinBox = new QDoubleSpinBox(groupBox);
@@ -374,20 +392,36 @@ namespace
 			spinBox->setDecimals(4);
 			spinBox->setSingleStep(0.1);
 			spinBox->setKeyboardTracking(false);
-			groupLayout->addWidget(spinBox);
+			// No buttons: the three fields must fit in a 360 px dock.
+			spinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+			spinBox->setMinimumWidth(0);
+			spinBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		}
+		xSpinBox->setPrefix("X ");
+		ySpinBox->setPrefix("Y ");
+		zSpinBox->setPrefix("Z ");
 
 		xSpinBox->setValue(initialValue.x);
 		ySpinBox->setValue(initialValue.y);
 		zSpinBox->setValue(initialValue.z);
 
-		const auto commit = [xSpinBox, ySpinBox, zSpinBox, currentValue, apply]()
+		groupLayout->addWidget(xSpinBox, 0, 0);
+		groupLayout->addWidget(ySpinBox, 0, 1);
+		groupLayout->addWidget(zSpinBox, 1, 0, 1, 2);
+		groupLayout->setColumnStretch(0, 1);
+		groupLayout->setColumnStretch(1, 1);
+
+		const auto commit = [xSpinBox, ySpinBox, zSpinBox, currentValue, apply, skipHistoryRefresh]()
 			{
 				const Vector3 oldValue = currentValue();
 				const Vector3 newValue(static_cast<float>(xSpinBox->value()), static_cast<float>(ySpinBox->value()), static_cast<float>(zSpinBox->value()));
 				if (newValue == oldValue)
 				{
 					return;
+				}
+				if (skipHistoryRefresh)
+				{
+					*skipHistoryRefresh = true;
 				}
 				apply(newValue, oldValue);
 			};
@@ -399,7 +433,8 @@ namespace
 		layout->addWidget(groupBox);
 	}
 
-	void AddTransformSection(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<GameObject>& gameObject)
+	void AddTransformSection(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<GameObject>& gameObject,
+		const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		const std::shared_ptr<Transform> transform = gameObject->GetTransform();
 		if (!transform)
@@ -421,24 +456,25 @@ namespace
 			[gameObject](const Vector3& newValue, const Vector3& oldValue)
 			{
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorTransformSetPositionCommand>(gameObject->GetUniqueId(), newValue, oldValue, true));
-			});
+			}, skipHistoryRefresh);
 
 		AddVector3Editor(layout, parent, "Local Rotation", transform->GetLocalEulerAngles(),
 			[transform]() { return transform->GetLocalEulerAngles(); },
 			[gameObject](const Vector3& newValue, const Vector3& oldValue)
 			{
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorTransformSetRotationCommand>(gameObject->GetUniqueId(), newValue, oldValue, true));
-			});
+			}, skipHistoryRefresh);
 
 		AddVector3Editor(layout, parent, "Local Scale", transform->GetLocalScale(),
 			[transform]() { return transform->GetLocalScale(); },
 			[gameObject](const Vector3& newValue, const Vector3& oldValue)
 			{
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorTransformSetLocalScaleCommand>(gameObject->GetUniqueId(), newValue, oldValue));
-			});
+			}, skipHistoryRefresh);
 	}
 
-	void AddComponentSection(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<Component>& component)
+	void AddComponentSection(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<Component>& component,
+		const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		QGroupBox* groupBox = new QGroupBox(QString::fromStdString(component->GetComponentName()), parent);
 		QVBoxLayout* groupLayout = new QVBoxLayout(groupBox);
@@ -455,11 +491,15 @@ namespace
 		headerLayout->addWidget(removeButton);
 		groupLayout->addWidget(header);
 
-		QObject::connect(enabledCheckBox, &QCheckBox::toggled, enabledCheckBox, [component](bool checked)
+		QObject::connect(enabledCheckBox, &QCheckBox::toggled, enabledCheckBox, [component, skipHistoryRefresh](bool checked)
 			{
 				if (checked == component->IsEnabled())
 				{
 					return;
+				}
+				if (skipHistoryRefresh)
+				{
+					*skipHistoryRefresh = true;
 				}
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorItemSetActiveCommand<Component>>(*component, checked));
 			});
@@ -469,13 +509,14 @@ namespace
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorDeleteComponentCommand>(*component));
 			});
 
-		ReflectiveFieldContext context = MakeContext(ReflectiveDataToDraw::OwnerTypeEnum::Component, component->GetUniqueId(), component);
+		ReflectiveFieldContext context = MakeContext(ReflectiveDataToDraw::OwnerTypeEnum::Component, component->GetUniqueId(), component, skipHistoryRefresh);
 		BuildReflectiveFields(groupLayout, groupBox, component->GetReflectiveData(), context);
 
 		layout->addWidget(groupBox);
 	}
 
-	void BuildGameObjectInspector(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<GameObject>& gameObject)
+	void BuildGameObjectInspector(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<GameObject>& gameObject,
+		const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		QWidget* header = new QWidget(parent);
 		QHBoxLayout* headerLayout = new QHBoxLayout(header);
@@ -488,16 +529,20 @@ namespace
 		headerLayout->addWidget(nameEdit, 1);
 		layout->addWidget(header);
 
-		QObject::connect(activeCheckBox, &QCheckBox::toggled, activeCheckBox, [gameObject](bool checked)
+		QObject::connect(activeCheckBox, &QCheckBox::toggled, activeCheckBox, [gameObject, skipHistoryRefresh](bool checked)
 			{
 				if (checked == gameObject->IsActive())
 				{
 					return;
 				}
+				if (skipHistoryRefresh)
+				{
+					*skipHistoryRefresh = true;
+				}
 				CommandManager::AddCommandAndExecute(std::make_shared<InspectorItemSetActiveCommand<GameObject>>(*gameObject, checked));
 			});
 
-		QObject::connect(nameEdit, &QLineEdit::editingFinished, nameEdit, [gameObject, nameEdit]()
+		QObject::connect(nameEdit, &QLineEdit::editingFinished, nameEdit, [gameObject, nameEdit, skipHistoryRefresh]()
 			{
 				const std::string newName = nameEdit->text().toStdString();
 				std::string& currentName = gameObject->GetName();
@@ -516,10 +561,14 @@ namespace
 
 				std::string newValue = newName;
 				auto command = std::make_shared<ReflectiveChangeValueCommand<std::string>>(dataToDraw, &currentName, currentName, newValue);
+				if (skipHistoryRefresh)
+				{
+					*skipHistoryRefresh = true;
+				}
 				CommandManager::AddCommandAndExecute(command);
 			});
 
-		AddTransformSection(layout, parent, gameObject);
+		AddTransformSection(layout, parent, gameObject, skipHistoryRefresh);
 
 		const uint32_t componentCount = gameObject->GetComponentCount();
 		for (uint32_t componentIndex = 0; componentIndex < componentCount; ++componentIndex)
@@ -527,20 +576,24 @@ namespace
 			const std::shared_ptr<Component> component = gameObject->GetComponent(static_cast<int>(componentIndex));
 			if (component)
 			{
-				AddComponentSection(layout, parent, component);
+				AddComponentSection(layout, parent, component, skipHistoryRefresh);
 			}
 		}
 
 		QWidget* addRow = new QWidget(parent);
-		QHBoxLayout* addLayout = new QHBoxLayout(addRow);
+		QVBoxLayout* addLayout = new QVBoxLayout(addRow);
 		addLayout->setContentsMargins(0, 0, 0, 0);
 		QComboBox* componentComboBox = new QComboBox(addRow);
+		// Long component names must not force a horizontal scrollbar.
+		componentComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		componentComboBox->setMinimumContentsLength(8);
+		componentComboBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 		for (const std::string& componentName : ClassRegistry::GetComponentNames())
 		{
 			componentComboBox->addItem(QString::fromStdString(componentName));
 		}
 		QPushButton* addButton = new QPushButton("Add Component", addRow);
-		addLayout->addWidget(componentComboBox, 1);
+		addLayout->addWidget(componentComboBox);
 		addLayout->addWidget(addButton);
 		layout->addWidget(addRow);
 
@@ -555,7 +608,8 @@ namespace
 			});
 	}
 
-	void BuildFileInspector(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<FileReference>& fileReference)
+	void BuildFileInspector(QVBoxLayout* layout, QWidget* parent, const std::shared_ptr<FileReference>& fileReference,
+		const std::shared_ptr<bool>& skipHistoryRefresh)
 	{
 		const std::shared_ptr<File>& file = fileReference->GetFile();
 		const QString titleText = file
@@ -572,7 +626,7 @@ namespace
 		idLabel->setEnabled(false);
 		layout->addWidget(idLabel);
 
-		ReflectiveFieldContext context = MakeContext(ReflectiveDataToDraw::OwnerTypeEnum::FileReference, fileReference->GetFileId(), fileReference);
+		ReflectiveFieldContext context = MakeContext(ReflectiveDataToDraw::OwnerTypeEnum::FileReference, fileReference->GetFileId(), fileReference, skipHistoryRefresh);
 		context.readOnly = true;
 		BuildReflectiveFields(layout, parent, fileReference->GetReflectiveData(), context);
 	}
@@ -605,6 +659,7 @@ namespace
 
 InspectorPanel::InspectorPanel(QWidget* parent) : QWidget(parent)
 {
+	setObjectName("InspectorPanel");
 	QVBoxLayout* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
@@ -672,7 +727,7 @@ void InspectorPanel::Refresh()
 		const std::shared_ptr<GameObject> gameObject = selectedGameObjects[0].lock();
 		if (gameObject)
 		{
-			BuildGameObjectInspector(layout, m_content, gameObject);
+			BuildGameObjectInspector(layout, m_content, gameObject, m_skipHistoryRefresh);
 		}
 		else
 		{
@@ -685,7 +740,7 @@ void InspectorPanel::Refresh()
 	}
 	else if (const std::shared_ptr<FileReference> fileReference = Editor::GetSelectedFileReference())
 	{
-		BuildFileInspector(layout, m_content, fileReference);
+		BuildFileInspector(layout, m_content, fileReference, m_skipHistoryRefresh);
 	}
 	else
 	{
@@ -704,6 +759,14 @@ void InspectorPanel::OnSelectionChanged()
 
 void InspectorPanel::OnHistoryChanged()
 {
+	// A command issued by one of our fields already updated the widget; do
+	// not rebuild the panel (and lose the focus/scroll) for it. Undo/redo and
+	// commands from elsewhere still refresh normally.
+	if (m_skipHistoryRefresh && *m_skipHistoryRefresh)
+	{
+		*m_skipHistoryRefresh = false;
+		return;
+	}
 	ScheduleRefresh();
 }
 

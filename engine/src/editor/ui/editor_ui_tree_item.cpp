@@ -14,7 +14,6 @@
 
 #include <engine/asset_management/project_manager.h>
 #include <engine/inputs/input_system.h>
-#include <engine/game_elements/gameplay_manager.h>
 
 bool EditorUI::DrawTreeItem(const std::shared_ptr<ProjectDirectory>& projectDir)
 {
@@ -72,84 +71,16 @@ bool EditorUI::DragDropOrderGameObject(std::shared_ptr <GameObject>& droppedGame
 {
 	if (DragDropTarget("GameObject", droppedGameObject))
 	{
-		std::shared_ptr<GameObject> newParent = dropAreaOwner->GetParent().lock();
+		// Dropping on the top separator of an opened parent inserts the
+		// GameObject as its first child.
 		if (isParentOpened && dropAreaOwner->GetChildrenCount() != 0 && !isParent)
 		{
-			newParent = dropAreaOwner;
+			return Editor::MoveGameObject(droppedGameObject, dropAreaOwner, 0);
 		}
 
-		// Do not allow to drop a GameObject in itself or in one of its children
-		if (newParent && (newParent == droppedGameObject || droppedGameObject->IsParentOf(newParent)))
-		{
-			return false;
-		}
-
-		droppedGameObject->SetParent(newParent);
-		if (!newParent)
-		{
-			const int gameObjectCount = GameplayManager::gameObjectCount;
-			int gameObjectIndex = -1;
-			int gameObjectToMoveIndex = -1;
-			for (int i = 0; i < gameObjectCount; i++)
-			{
-				if (GameplayManager::gameObjects[i] == dropAreaOwner)
-				{
-					gameObjectIndex = i;
-					break;
-				}
-			}
-			for (int i = 0; i < gameObjectCount; i++)
-			{
-				if (GameplayManager::gameObjects[i] == droppedGameObject)
-				{
-					gameObjectToMoveIndex = i;
-					break;
-				}
-			}
-			int offset = 0;
-			if (gameObjectToMoveIndex > gameObjectIndex)
-			{
-				offset = 1;
-			}
-			GameplayManager::gameObjects.erase(GameplayManager::gameObjects.begin() + gameObjectToMoveIndex);
-			GameplayManager::gameObjects.insert(GameplayManager::gameObjects.begin() + gameObjectIndex + offset, droppedGameObject);
-		}
-		else
-		{
-			const int gameObjectCount = newParent->GetChildrenCount();
-			int gameObjectIndex = -1;
-			int gameObjectToMoveIndex = -1;
-
-			for (int i = 0; i < gameObjectCount; i++)
-			{
-				if (newParent->GetChildren()[i].lock() == dropAreaOwner)
-				{
-					gameObjectIndex = i;
-					break;
-				}
-			}
-			for (int i = 0; i < gameObjectCount; i++)
-			{
-				if (newParent->GetChildren()[i].lock() == droppedGameObject)
-				{
-					gameObjectToMoveIndex = i;
-					break;
-				}
-			}
-
-			if (newParent == dropAreaOwner)
-			{
-				gameObjectIndex = -1;
-			}
-
-			if (gameObjectIndex != gameObjectToMoveIndex && (gameObjectIndex != -1 || newParent == dropAreaOwner) && gameObjectToMoveIndex != -1)
-			{
-				std::vector<std::weak_ptr<GameObject>>& parentChildren = newParent->GetChildren();
-				parentChildren.erase(parentChildren.begin() + gameObjectToMoveIndex);
-				parentChildren.insert(parentChildren.begin() + (gameObjectIndex + 1), droppedGameObject);
-			}
-		}
-		return true;
+		// Keep the legacy ImGui behaviour: in the other cases the GameObject is
+		// inserted after the drop area (the Qt hierarchy uses Before/After).
+		return Editor::MoveGameObject(droppedGameObject, dropAreaOwner, GameObjectMoveMode::After);
 	}
 	return false;
 }
@@ -211,7 +142,7 @@ int EditorUI::DrawTreeItem(const std::shared_ptr<GameObject>& gameObject, std::w
 		// Do not allow to drop a GameObject in itself or in one of its children
 		if (DragDropTarget("GameObject", droppedGameObject) && droppedGameObject != gameObject && !droppedGameObject->IsParentOf(gameObject))
 		{
-			droppedGameObject->SetParent(gameObject);
+			Editor::MoveGameObject(droppedGameObject, gameObject, GameObjectMoveMode::Reparent);
 			state = 1;
 		}
 		else

@@ -775,6 +775,18 @@ void Engine::Stop()
 
 	SpriteManager::Close();
 	PhysicsManager::Stop();
+
+#if defined(EDITOR)
+	// Menus may still hold references to scene objects and assets.
+	Editor::Stop();
+#endif
+
+	// Release the remaining GL resources (default textures, shaders, materials)
+	// while the context and the renderer are still alive. Doing this after
+	// QtEditor::Stop()/s_renderer->Stop() deleted the context would run
+	// glDelete* calls with no current context.
+	AssetManager::Clear();
+
 	Graphics::Stop();
 	if (s_renderer)
 	{
@@ -782,17 +794,15 @@ void Engine::Stop()
 		s_renderer.reset();
 	}
 
-#if defined(EDITOR)
-	Editor::Stop();
-#endif
-#if defined(BONES_QT)
-	QtEditor::Stop();
-#endif
 #if defined(EDITOR) && (defined(_WIN32) || defined(_WIN64))
+	// Unload the plugin libraries only after their objects were released.
 	PluginManager::Stop();
 #endif
+#if defined(BONES_QT)
+	// Destroys the Qt widgets and their OpenGL context: keep this last.
+	QtEditor::Stop();
+#endif
 
-	AssetManager::Clear();
 	s_isRunning = false;
 	AudioManager::Stop();
 	NetworkManager::Stop();

@@ -183,6 +183,15 @@ bool UnitTestManager::StartAllTests()
 
 		ModifyInspectorChangeValueCommandTest modifyInspectorChangeValueCommandTest = ModifyInspectorChangeValueCommandTest("Modify Inspector Change Value Command");
 		TryTest(modifyInspectorChangeValueCommandTest);
+
+		CommandManagerHistoryTest commandManagerHistoryTest = CommandManagerHistoryTest("Command Manager History");
+		TryTest(commandManagerHistoryTest);
+
+		EditorSelectionChangedTest editorSelectionChangedTest = EditorSelectionChangedTest("Editor Selection Changed");
+		TryTest(editorSelectionChangedTest);
+
+		DebugHistoryTest debugHistoryTest = DebugHistoryTest("Debug History");
+		TryTest(debugHistoryTest);
 	}
 #endif
 

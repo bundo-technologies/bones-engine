@@ -257,12 +257,19 @@ MAKE_TEST(DeleteGameObjectCommand);
 
 #pragma endregion
 
-#pragma region Delete Commands
+#pragma region Modify Commands
 
 MAKE_TEST(ModifyReflectiveCommand);
 MAKE_TEST(ModifyInspectorChangeValueCommand);
 
 #pragma endregion
 
+#pragma region Editor Events
+
+MAKE_TEST(CommandManagerHistory);
+MAKE_TEST(EditorSelectionChanged);
+MAKE_TEST(DebugHistory);
+
+#pragma endregion
 
 #pragma endregion // Editor

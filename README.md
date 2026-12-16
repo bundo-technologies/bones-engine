@@ -21,7 +21,7 @@ It is a continuation of [Xenity Engine](https://github.com/Fewnity/Xenity-Engine
 - **0.03** (started) — Vulkan backend foundation: headless device, buffers, shaders, pipelines, descriptor bindings, offscreen rendering and readback. Remaining: swapchain presentation and the 1.4 feature set.
 - **0.04** — Jolt Physics replaces Bullet, with a new physics format.
 - **0.05** — Stable plugin ABI (Nim scripting support is exploratory).
-- **0.06** (in progress) — Qt6-based editor UI. The Qt window, `QOpenGLWidget` viewport, native dock shell, menu bar and project actions are in place; the editor panels are being ported.
+- **0.06** (in progress) — Qt6-based editor UI. The Qt window, `QOpenGLWidget` viewport, native dock shell, menu bar, project actions and the Hierarchy, Inspector, Files and Console panels are in place; the remaining ImGui-only features are being ported.
 
 ## Compatibility
 
@@ -65,10 +65,11 @@ zig build
 cd zig-out/bin && ./bones_editor --qt-demo
 ```
 
-The shell has a native Qt dock layout (Hierarchy, Files, Inspector and Console
-placeholders) with drag/float/tab support, File > New/Open Project and Save
-Scene, and a viewport that follows the dock's central pane. The ImGui sources
-still compile during the port but are not initialized. `--qt-demo` creates a
+The shell has a native Qt dock layout with working Hierarchy, Files, Inspector
+and Console panels, drag/float/tab support, File > New/Open Project and Save
+Scene, and a viewport that follows the dock's central pane. The panels use the
+editor core events for selection and command history. The ImGui sources still
+compile during the port but are not initialized. `--qt-demo` creates a
 temporary project with a lit cube, like `--scene-smoke`, and keeps the editor
 open. The legacy ImGui editor can still be built with `-Dqt=false`.
 

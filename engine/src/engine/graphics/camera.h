@@ -263,7 +263,9 @@ public:
 
 #if defined(BONES_QT)
 	/**
-	* @brief [Qt editor] Backend framebuffer containing the resolved frame.
+	* @brief [Qt editor] Backend draw framebuffer (multisampled when MSAA is on).
+	*
+	* Use GetResolveFrameBufferId() to blit the frame to a widget.
 	*/
 	[[nodiscard]] unsigned int GetFrameBufferId() const
 	{

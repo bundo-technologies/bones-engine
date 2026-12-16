@@ -10,6 +10,7 @@
 
 #include <QAction>
 #include <QItemSelectionModel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QScopedValueRollback>
 #include <QSet>
@@ -24,6 +25,7 @@
 
 #include <editor/command/command_manager.h>
 #include <editor/command/commands/delete.h>
+#include <editor/command/commands/modify.h>
 #include <editor/editor.h>
 #include <engine/event_system/event_system.h>
 #include <engine/game_elements/gameobject.h>
@@ -32,6 +34,7 @@
 
 HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent)
 {
+	setObjectName("HierarchyPanel");
 	QVBoxLayout* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
@@ -41,10 +44,16 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent)
 	m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
 	m_tree->setUniformRowHeights(true);
-	m_tree->setExpandsOnDoubleClick(true);
+	m_tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	m_tree->setTextElideMode(Qt::ElideMiddle);
+	// Double click is used for inline rename, keep the expand arrow for expansion.
+	m_tree->setExpandsOnDoubleClick(false);
+	m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
 	layout->addWidget(m_tree);
 
 	QObject::connect(m_tree, &QTreeWidget::itemSelectionChanged, this, [this]() { OnTreeSelectionChanged(); });
+	QObject::connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int column) { OnItemDoubleClicked(item, column); });
+	QObject::connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int column) { OnItemChanged(item, column); });
 	QObject::connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& position) { OnContextMenu(position); });
 
 	Editor::GetOnSelectionChangedEvent().Bind(&HierarchyPanel::OnSelectionChanged, this);
@@ -63,6 +72,13 @@ HierarchyPanel::~HierarchyPanel()
 	GameplayManager::GetOnGameStateChangedEvent().Unbind(&HierarchyPanel::OnGameStateChanged, this);
 }
 
+bool HierarchyPanel::IsRenaming() const
+{
+	// QAbstractItemView::state() is protected; the inline editor is a
+	// QLineEdit child of the viewport while it is open.
+	return m_tree && m_tree->viewport()->findChild<QLineEdit*>() != nullptr;
+}
+
 void HierarchyPanel::ScheduleRefresh()
 {
 	if (m_refreshScheduled)
@@ -71,9 +87,17 @@ void HierarchyPanel::ScheduleRefresh()
 	}
 
 	m_refreshScheduled = true;
-	QTimer::singleShot(0, this, [this]()
+	// Do not rebuild the tree while an inline rename editor is open: the
+	// editor widget would be destroyed under the user. Retry shortly.
+	const int delay = IsRenaming() ? 100 : 0;
+	QTimer::singleShot(delay, this, [this]()
 		{
 			m_refreshScheduled = false;
+			if (IsRenaming())
+			{
+				ScheduleRefresh();
+				return;
+			}
 			Refresh();
 		});
 }
@@ -157,6 +181,7 @@ void HierarchyPanel::AddGameObject(QTreeWidgetItem* parentItem, const std::share
 	QTreeWidgetItem* item = parentItem ? new QTreeWidgetItem(parentItem) : new QTreeWidgetItem(m_tree);
 	item->setText(0, QString::fromStdString(gameObject->GetName()));
 	item->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(gameObject->GetUniqueId()));
+	item->setFlags(item->flags() | Qt::ItemIsEditable);
 
 	m_items.insert(gameObject->GetUniqueId(), item);
 
@@ -169,7 +194,7 @@ void HierarchyPanel::AddGameObject(QTreeWidgetItem* parentItem, const std::share
 
 void HierarchyPanel::SyncSelectionFromEditor()
 {
-	if (m_refreshing || m_syncingSelection)
+	if (m_refreshing || m_syncingSelection || IsRenaming())
 	{
 		return;
 	}
@@ -268,6 +293,55 @@ void HierarchyPanel::OnTreeSelectionChanged()
 	}
 }
 
+void HierarchyPanel::OnItemDoubleClicked(QTreeWidgetItem* item, int column)
+{
+	if (!item || column != 0 || m_refreshing)
+	{
+		return;
+	}
+	m_tree->editItem(item, 0);
+}
+
+void HierarchyPanel::OnItemChanged(QTreeWidgetItem* item, int column)
+{
+	if (!item || column != 0 || m_refreshing || m_syncingSelection)
+	{
+		return;
+	}
+
+	const qulonglong id = item->data(0, Qt::UserRole).toULongLong();
+	const std::shared_ptr<GameObject> gameObject = FindGameObjectById(static_cast<uint64_t>(id));
+	if (!gameObject)
+	{
+		return;
+	}
+
+	std::string& currentName = gameObject->GetName();
+	const std::string newName = item->text(0).toStdString();
+	if (newName.empty())
+	{
+		QSignalBlocker blocker(m_tree);
+		item->setText(0, QString::fromStdString(currentName));
+		return;
+	}
+	if (newName == currentName)
+	{
+		return;
+	}
+
+	ReflectiveDataToDraw dataToDraw;
+	dataToDraw.ownerType = ReflectiveDataToDraw::OwnerTypeEnum::GameObject;
+	dataToDraw.ownerUniqueId = gameObject->GetUniqueId();
+	dataToDraw.platform = AssetPlatform::AP_Standalone;
+	ReflectiveData rootData = static_cast<Reflective&>(*gameObject).GetReflectiveData();
+	dataToDraw.currentEntry = ReflectionUtils::GetReflectiveEntryByName(rootData, "name");
+	dataToDraw.reflectiveDataStack.push_back(rootData);
+
+	std::string newValue = newName;
+	auto command = std::make_shared<ReflectiveChangeValueCommand<std::string>>(dataToDraw, &currentName, currentName, newValue);
+	CommandManager::AddCommandAndExecute(command);
+}
+
 void HierarchyPanel::OnContextMenu(const QPoint& position)
 {
 	QTreeWidgetItem* item = m_tree->itemAt(position);
@@ -289,10 +363,12 @@ void HierarchyPanel::OnContextMenu(const QPoint& position)
 	QAction* createChildAction = menu.addAction("Create Empty Child");
 	QAction* createParentAction = menu.addAction("Create Empty Parent");
 	menu.addSeparator();
+	QAction* renameAction = menu.addAction("Rename");
 	QAction* destroyAction = menu.addAction("Destroy");
 
 	createChildAction->setEnabled(hasSelection);
 	createParentAction->setEnabled(hasSelection);
+	renameAction->setEnabled(Editor::GetSelectedGameObjects().size() == 1);
 	destroyAction->setEnabled(hasSelection);
 
 	QAction* chosenAction = menu.exec(m_tree->viewport()->mapToGlobal(position));
@@ -312,6 +388,13 @@ void HierarchyPanel::OnContextMenu(const QPoint& position)
 	else if (chosenAction == createParentAction)
 	{
 		Editor::CreateEmptyParent();
+	}
+	else if (chosenAction == renameAction)
+	{
+		if (QTreeWidgetItem* currentItem = m_tree->currentItem())
+		{
+			m_tree->editItem(currentItem, 0);
+		}
 	}
 	else if (chosenAction == destroyAction)
 	{
