@@ -301,27 +301,7 @@ void Editor::Update()
 
 		if ((InputSystem::GetKey(KeyCode::LEFT_CONTROL) && InputSystem::GetKeyDown(KeyCode::D)))
 		{
-			std::vector <std::shared_ptr<GameObject>> selectedGameObjectsToCheck;
-			for (auto& weakGo : GetSelectedGameObjects())
-			{
-				selectedGameObjectsToCheck.push_back(weakGo.lock());
-			}
-
-			std::vector<std::shared_ptr<GameObject>> gameObjectsToDuplicate = RemoveChildren(selectedGameObjectsToCheck);
-			for (std::shared_ptr<GameObject>& gameObjectToDuplicate : gameObjectsToDuplicate)
-			{
-				std::shared_ptr<GameObject> newGameObject = Instantiate(gameObjectToDuplicate);
-				if (gameObjectToDuplicate->GetParent().lock() != nullptr)
-				{
-					newGameObject->SetParent(gameObjectToDuplicate->GetParent().lock());
-				}
-				std::shared_ptr<Transform> newTransform = newGameObject->GetTransform();
-				std::shared_ptr<Transform> transformToDuplicate = gameObjectToDuplicate->GetTransform();
-				newTransform->SetLocalPosition(transformToDuplicate->GetLocalPosition());
-				newTransform->SetLocalEulerAngles(transformToDuplicate->GetLocalEulerAngles());
-				newTransform->SetLocalScale(transformToDuplicate->GetLocalScale());
-				SetSelectedGameObject(newGameObject);
-			}
+			DuplicateSelectedGameObjects();
 		}
 
 		if ((InputSystem::GetKey(KeyCode::LEFT_CONTROL) && InputSystem::GetKeyDown(KeyCode::N)))
@@ -664,6 +644,34 @@ bool Editor::MoveGameObject(const std::shared_ptr<GameObject>& droppedGameObject
 	const std::shared_ptr<InspectorMoveGameObjectCommand> command = std::make_shared<InspectorMoveGameObjectCommand>(droppedGameObject, newParent, insertionIndex);
 	CommandManager::AddCommandAndExecute(command);
 	return true;
+}
+
+void Editor::DuplicateSelectedGameObjects()
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	std::vector<std::shared_ptr<GameObject>> selectedGameObjectsToCheck;
+	selectedGameObjectsToCheck.reserve(s_selectedGameObjects.size());
+	for (const std::weak_ptr<GameObject>& weakGo : s_selectedGameObjects)
+	{
+		selectedGameObjectsToCheck.push_back(weakGo.lock());
+	}
+
+	const std::vector<std::shared_ptr<GameObject>> gameObjectsToDuplicate = RemoveChildren(selectedGameObjectsToCheck);
+	for (const std::shared_ptr<GameObject>& gameObjectToDuplicate : gameObjectsToDuplicate)
+	{
+		const std::shared_ptr<GameObject> newGameObject = Instantiate(gameObjectToDuplicate);
+		if (gameObjectToDuplicate->GetParent().lock() != nullptr)
+		{
+			newGameObject->SetParent(gameObjectToDuplicate->GetParent().lock());
+		}
+		const std::shared_ptr<Transform> newTransform = newGameObject->GetTransform();
+		const std::shared_ptr<Transform> transformToDuplicate = gameObjectToDuplicate->GetTransform();
+		newTransform->SetLocalPosition(transformToDuplicate->GetLocalPosition());
+		newTransform->SetLocalEulerAngles(transformToDuplicate->GetLocalEulerAngles());
+		newTransform->SetLocalScale(transformToDuplicate->GetLocalScale());
+		SetSelectedGameObject(newGameObject);
+	}
 }
 
 void Editor::DeleteSelectedGameObjects()

@@ -233,11 +233,16 @@ InspectorMoveGameObjectCommand::InspectorMoveGameObjectCommand(const std::shared
 
 	m_movedGameObjectId = movedGameObject->GetUniqueId();
 	m_newParentId = newParent ? newParent->GetUniqueId() : 0;
-	m_newIndex = newIndex;
+	m_newChildIndex = newIndex;
 
 	const std::shared_ptr<GameObject> oldParent = movedGameObject->GetParent().lock();
 	m_oldParentId = oldParent ? oldParent->GetUniqueId() : 0;
-	m_oldIndex = FindGameObjectOrderIndex(movedGameObject, oldParent);
+	m_oldChildIndex = FindGameObjectOrderIndex(movedGameObject, oldParent);
+	m_oldAbsoluteIndex = FindGameObjectOrderIndex(movedGameObject, nullptr);
+
+	// Moving into a parent (or inside a parent) does not change the position in
+	// the global GameObjects list. Moving to the root uses the requested index.
+	m_newAbsoluteIndex = newParent ? m_oldAbsoluteIndex : newIndex;
 }
 
 int InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(const std::shared_ptr<GameObject>& gameObject, const std::shared_ptr<GameObject>& parent)
@@ -269,7 +274,7 @@ int InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(const std::shared_p
 	return -1;
 }
 
-bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
+bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int childIndex, int absoluteIndex)
 {
 	const std::shared_ptr<GameObject> movedGameObject = FindGameObjectById(m_movedGameObjectId);
 	if (!movedGameObject || !IsValid(movedGameObject))
@@ -293,6 +298,11 @@ bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
 	if (currentParent != parent)
 		movedGameObject->SetParent(parent);
 
+	// SetParent refuses invalid moves (for example a parent moved into one of
+	// its children), so check that the hierarchy is in the expected state.
+	if (movedGameObject->GetParent().lock() != parent)
+		return false;
+
 	if (parent)
 	{
 		GameObjectAccessor accessor(parent);
@@ -307,7 +317,7 @@ bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
 			}
 		}
 
-		int insertionIndex = index;
+		int insertionIndex = childIndex;
 		if (insertionIndex < 0)
 			insertionIndex = 0;
 		if (insertionIndex > static_cast<int>(children.size()))
@@ -316,7 +326,11 @@ bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
 		children.insert(children.begin() + insertionIndex, movedGameObject);
 		accessor.SetChildrenCount(static_cast<int>(children.size()));
 	}
-	else
+
+	// Always restore the position in the global list too: a GameObject moved
+	// into a parent keeps living in GameplayManager::gameObjects, and its
+	// position there must be exact for a later Undo of an older command.
+	if (absoluteIndex >= 0)
 	{
 		std::vector<std::shared_ptr<GameObject>>& gameObjects = GameplayManager::gameObjects;
 
@@ -329,7 +343,7 @@ bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
 			}
 		}
 
-		int insertionIndex = index;
+		int insertionIndex = absoluteIndex;
 		if (insertionIndex < 0)
 			insertionIndex = 0;
 		if (insertionIndex > static_cast<int>(gameObjects.size()))
@@ -344,12 +358,12 @@ bool InspectorMoveGameObjectCommand::Apply(uint64_t parentId, int index)
 
 void InspectorMoveGameObjectCommand::Execute()
 {
-	if (Apply(m_newParentId, m_newIndex))
+	if (Apply(m_newParentId, m_newChildIndex, m_newAbsoluteIndex))
 		SceneManager::SetIsSceneDirty(true);
 }
 
 void InspectorMoveGameObjectCommand::Undo()
 {
-	if (Apply(m_oldParentId, m_oldIndex))
+	if (Apply(m_oldParentId, m_oldChildIndex, m_oldAbsoluteIndex))
 		SceneManager::SetIsSceneDirty(true);
 }

@@ -298,6 +298,7 @@ void FileExplorerPanel::OnEditorSelectionChanged()
 
 	QSignalBlocker blocker(m_tree);
 	m_tree->clearSelection();
+	m_tree->setCurrentItem(nullptr);
 
 	const std::shared_ptr<FileReference> fileReference = Editor::GetSelectedFileReference();
 	if (!fileReference)

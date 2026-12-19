@@ -247,6 +247,7 @@ MAKE_TEST(AddComponentCommand);
 MAKE_TEST(CreateEmptyGameObjectCommand);
 MAKE_TEST(CreateChildGameObjectCommand);
 MAKE_TEST(CreateParentGameObjectCommand);
+MAKE_TEST(MoveGameObjectCommand);
 
 #pragma endregion
 
@@ -268,6 +269,7 @@ MAKE_TEST(ModifyInspectorChangeValueCommand);
 
 MAKE_TEST(CommandManagerHistory);
 MAKE_TEST(EditorSelectionChanged);
+MAKE_TEST(EditorMoveGameObject);
 MAKE_TEST(DebugHistory);
 
 #pragma endregion

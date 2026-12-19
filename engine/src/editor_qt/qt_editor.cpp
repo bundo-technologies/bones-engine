@@ -53,6 +53,8 @@
 #include <QWheelEvent>
 #include <QWidget>
 
+#include <editor/command/command_manager.h>
+#include <editor/editor.h>
 #include <engine/engine.h>
 #include <engine/debug/debug.h>
 #include <engine/asset_management/project_manager.h>
@@ -60,6 +62,7 @@
 #include <engine/ui/window.h>
 #include <engine/graphics/camera.h>
 #include <engine/graphics/graphics.h>
+#include <engine/game_elements/gameobject.h>
 #include <engine/inputs/input_system.h>
 
 namespace
@@ -362,7 +365,15 @@ namespace
 			InputSystem::mousePosition = Vector2(static_cast<float>(position.x()), static_cast<float>(position.y()));
 			switch (event->button())
 			{
-			case Qt::LeftButton: InputSystem::FeedKey(KeyCode::MOUSE_LEFT, true); break;
+			case Qt::LeftButton:
+			{
+				// Pick in the viewport (coordinates must be in device pixels).
+				const qreal ratio = devicePixelRatioF();
+				const std::weak_ptr<GameObject> picked = Graphics::PickGameObjectAt(static_cast<float>(position.x() * ratio), static_cast<float>(position.y() * ratio));
+				Editor::SetSelectedGameObject(picked.lock());
+				InputSystem::FeedKey(KeyCode::MOUSE_LEFT, true);
+				break;
+			}
 			case Qt::RightButton: InputSystem::FeedKey(KeyCode::MOUSE_RIGHT, true); break;
 			case Qt::MiddleButton: InputSystem::FeedKey(KeyCode::MOUSE_MIDDLE, true); break;
 			default: break;
@@ -462,6 +473,9 @@ namespace
 			if (!shortcut.isEmpty())
 			{
 				action->setShortcut(shortcut);
+				// Window shortcuts need an active window, which Xvfb (no window
+				// manager) does not always provide. Editor actions are global.
+				action->setShortcutContext(Qt::ApplicationShortcut);
 			}
 			connect(action, &QAction::triggered, this, [callback]() { callback(); });
 			return action;
@@ -475,6 +489,15 @@ namespace
 			AddAction(fileMenu, "&Save Scene", QKeySequence::Save, [this]() { SaveCurrentScene(); });
 			fileMenu->addSeparator();
 			AddAction(fileMenu, "&Quit", QKeySequence::Quit, []() { Engine::Quit(); });
+
+			// Native actions: the engine shortcut path reads InputSystem, which
+			// is blocked while no ImGui game menu has focus (always the case in
+			// the Qt editor).
+			QMenu* editMenu = menuBar()->addMenu("&Edit");
+			AddAction(editMenu, "&Undo", QKeySequence::Undo, []() { CommandManager::Undo(); });
+			AddAction(editMenu, "&Redo", QKeySequence::Redo, []() { CommandManager::Redo(); });
+			editMenu->addSeparator();
+			AddAction(editMenu, "&Delete", QKeySequence::Delete, []() { Editor::DeleteSelectedGameObjects(); });
 
 			QMenu* viewMenu = menuBar()->addMenu("&View");
 			AddAction(viewMenu, "&Reset Layout", QKeySequence(), [this]() { ResetLayout(); });

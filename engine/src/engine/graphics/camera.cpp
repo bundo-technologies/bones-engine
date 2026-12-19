@@ -415,6 +415,14 @@ void Camera::OnDrawGizmos()
 
 Vector3 Camera::GetMouseRay()
 {
+	return GetScreenRayDirection(InputSystem::mousePosition.x, InputSystem::mousePosition.y);
+}
+
+Vector3 Camera::GetScreenRayDirection(const float screenX, const float screenY)
+{
+	if (m_width <= 0 || m_height <= 0)
+		return Vector3(0.0f, 0.0f, 0.0f);
+
 	const Quaternion& baseQ = GetTransformRaw()->GetRotation();
 	static const Quaternion offsetQ = Quaternion::Euler(180, 0, 0);
 	const Quaternion newQ = baseQ * offsetQ;
@@ -422,13 +430,17 @@ Vector3 Camera::GetMouseRay()
 	const glm::mat4 cameraModelMatrix = glm::toMat4(glm::quat(newQ.w, -newQ.x, newQ.y, newQ.z));
 
 	// Get screen mouse position (inverted)
-	const glm::vec3 mousePositionGLM = glm::vec3(m_width - InputSystem::mousePosition.x, InputSystem::mousePosition.y, 0.0f); // Invert Y for OpenGL coordinates
+	const glm::vec3 mousePositionGLM = glm::vec3(m_width - screenX, screenY, 0.0f); // Invert Y for OpenGL coordinates
 
 	// Get world mouse position (position at the near clipping plane)
 	const glm::vec3 vec3worldCoords = glm::unProject(mousePositionGLM, cameraModelMatrix, m_projection, glm::vec4(0, 0, m_width, m_height));
 
+	const Vector3 direction(-vec3worldCoords.x, vec3worldCoords.y, vec3worldCoords.z);
+	if (direction.SquaredMagnitude() <= 0.0f)
+		return Vector3(0.0f, 0.0f, 0.0f);
+
 	// Normalise direction
-	return Vector3(-vec3worldCoords.x, vec3worldCoords.y, vec3worldCoords.z).Normalized();
+	return direction.Normalized();
 }
 
 void Camera::OnDrawGizmosSelected()

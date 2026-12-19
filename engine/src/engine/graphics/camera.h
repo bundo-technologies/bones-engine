@@ -207,6 +207,14 @@ public:
 	[[nodiscard]] Vector3 GetMouseRay();
 
 	/**
+	* @brief Get the normalized ray direction for a screen position
+	* @param screenX X position in the camera's pixel space (top-left origin)
+	* @param screenY Y position in the camera's pixel space (top-left origin)
+	* @return The normalized direction, or a zero vector if it cannot be computed
+	*/
+	[[nodiscard]] Vector3 GetScreenRayDirection(float screenX, float screenY);
+
+	/**
 	* @brief Get view width in pixel
 	*/
 	[[nodiscard]] int GetWidth() const

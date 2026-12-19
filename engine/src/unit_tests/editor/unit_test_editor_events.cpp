@@ -14,12 +14,14 @@
 
 #include <editor/command/command.h>
 #include <editor/command/command_manager.h>
+#include <editor/command/commands/create.h>
 #include <editor/editor.h>
 #include <engine/debug/debug.h>
 #include <engine/engine_settings.h>
 #include <engine/file_system/file_reference.h>
 #include <engine/game_elements/gameobject.h>
 #include <engine/game_elements/gameplay_manager.h>
+#include <engine/scene_management/scene_manager.h>
 #include <engine/tools/gameplay_utility.h>
 
 namespace
@@ -175,6 +177,89 @@ TestResult EditorSelectionChangedTest::Start(std::string& errorOut)
 
 	END_TEST();
 }
+
+TestResult EditorMoveGameObjectTest::Start(std::string& errorOut)
+{
+	BEGIN_TEST();
+
+	CommandManager::ClearCommands();
+
+	std::shared_ptr<GameObject> gameObjectA = CreateGameObject("Move Test A");
+	std::shared_ptr<GameObject> gameObjectB = CreateGameObject("Move Test B");
+	std::shared_ptr<GameObject> gameObjectC = CreateGameObject("Move Test C");
+	EXPECT_NOT_NULL(gameObjectA, "Failed to create the test GameObject A");
+	EXPECT_NOT_NULL(gameObjectB, "Failed to create the test GameObject B");
+	EXPECT_NOT_NULL(gameObjectC, "Failed to create the test GameObject C");
+
+	// A with the child B, C at the root.
+	gameObjectB->SetParent(gameObjectA);
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 1, "B is not a child of A");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectB, "B is not the first child of A");
+
+	// Move C into A, after B.
+	EXPECT_TRUE(Editor::MoveGameObject(gameObjectC, gameObjectA, GameObjectMoveMode::Reparent), "Failed to move C into A");
+	EXPECT_EQUALS(gameObjectC->GetParent().lock(), gameObjectA, "C has the wrong parent after the move");
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 2, "A has the wrong child count after moving C");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectB, "B is not the first child of A after moving C");
+	EXPECT_EQUALS(gameObjectA->GetChild(1).lock(), gameObjectC, "C is not the second child of A after moving C");
+
+	// Move B after C inside A.
+	EXPECT_TRUE(Editor::MoveGameObject(gameObjectB, gameObjectC, GameObjectMoveMode::After), "Failed to move B after C");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectC, "C is not the first child of A after the reorder");
+	EXPECT_EQUALS(gameObjectA->GetChild(1).lock(), gameObjectB, "B is not the second child of A after the reorder");
+
+	// Move B back to the root, before the other objects.
+	EXPECT_TRUE(Editor::MoveGameObject(gameObjectB, nullptr, 0), "Failed to move B to the root");
+	EXPECT_NULL(gameObjectB->GetParent().lock(), "B still has a parent after moving it to the root");
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 1, "A has the wrong child count after moving B to the root");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectC, "C is not the first child of A after moving B to the root");
+	EXPECT_EQUALS(InspectorMoveGameObjectCommand::FindGameObjectOrderIndex(gameObjectB, nullptr), 0, "B is not the first root GameObject");
+
+	// Undo the last move: B goes back to A.
+	CommandManager::Undo();
+	EXPECT_EQUALS(gameObjectB->GetParent().lock(), gameObjectA, "B has not been restored under A by the undo");
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 2, "A has the wrong child count after the undo");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectC, "C is not the first child of A after the undo");
+	EXPECT_EQUALS(gameObjectA->GetChild(1).lock(), gameObjectB, "B is not the second child of A after the undo");
+
+	// Redo it: B is at the root again.
+	CommandManager::Redo();
+	EXPECT_NULL(gameObjectB->GetParent().lock(), "B still has a parent after the redo");
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 1, "A has the wrong child count after the redo");
+
+	// Undo every move to restore the initial state: A with the child B, C at the root.
+	CommandManager::Undo(); // B back in A
+	CommandManager::Undo(); // B before C
+	CommandManager::Undo(); // C back to the root
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 1, "A has the wrong child count after undoing every move");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectB, "B has not been restored as the first child of A");
+	EXPECT_NULL(gameObjectC->GetParent().lock(), "C has not been restored at the root");
+
+	// Redo every move and check the final state again.
+	CommandManager::Redo(); // C into A
+	CommandManager::Redo(); // B after C
+	CommandManager::Redo(); // B to the root
+	EXPECT_NULL(gameObjectB->GetParent().lock(), "B is not at the root after redoing every move");
+	EXPECT_EQUALS(gameObjectA->GetChildrenCount(), 1, "A has the wrong child count after redoing every move");
+	EXPECT_EQUALS(gameObjectA->GetChild(0).lock(), gameObjectC, "C is not the first child of A after redoing every move");
+
+	CommandManager::ClearCommands();
+
+	Destroy(gameObjectA);
+	Destroy(gameObjectB);
+	Destroy(gameObjectC);
+	GameplayManager::RemoveDestroyedGameObjects();
+	GameplayManager::RemoveDestroyedComponents();
+	gameObjectA.reset();
+	gameObjectB.reset();
+	gameObjectC.reset();
+
+	SceneManager::SetIsSceneDirty(false);
+
+	END_TEST();
+}
+
+// TODO: cover Editor::DuplicateSelectedGameObjects once the editor core exposes it.
 
 TestResult DebugHistoryTest::Start(std::string& errorOut)
 {

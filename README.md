@@ -107,7 +107,9 @@ SDL_VIDEODRIVER=offscreen ./bones_editor --unit-tests
 ```
 
 `--unit-tests` exits with a non-zero code when a test fails. In a Release build
-the unit tests are not compiled; `--unit-tests` then exits with an error.
+the unit tests are not compiled; `--unit-tests` then exits with an error. The
+suite covers the engine, the renderer contract and the editor core (commands,
+selection, debug history and GameObject moves).
 
 For a headless scene check, run the editor with `--scene-smoke` from `zig-out/bin`. It runs the unit tests, creates a temporary project, loads its start scene, draws it and exits:
 

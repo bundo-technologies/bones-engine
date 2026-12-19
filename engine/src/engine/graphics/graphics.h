@@ -17,6 +17,7 @@
 #include "renderer/renderer.h" // For RenderingSettings
 
 class IDrawable;
+class GameObject;
 class Material;
 class Camera;
 class Texture;
@@ -67,6 +68,20 @@ public:
 	* @brief Draw all Drawable elements
 	*/
 	static void Draw();
+
+#if defined(EDITOR)
+	/**
+	* @brief Pick the nearest MeshRenderer under a screen position.
+	*
+	* screenX/screenY are in the editor camera's pixel space (top-left
+	* origin), i.e. the widget position multiplied by the device pixel ratio.
+	* The ray and the mesh bounds use the same mirrored-X convention as the
+	* legacy editor picking.
+	*
+	* @return The picked GameObject, or an empty weak pointer.
+	*/
+	[[nodiscard]] static std::weak_ptr<GameObject> PickGameObjectAt(float screenX, float screenY);
+#endif
 
 	/**
 	* @brief Order all drawables

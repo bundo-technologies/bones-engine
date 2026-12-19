@@ -9,6 +9,7 @@
 #include "qt_editor_context.h"
 
 #include <QAction>
+#include <QDropEvent>
 #include <QItemSelectionModel>
 #include <QLineEdit>
 #include <QMenu>
@@ -18,9 +19,11 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <QVariant>
 
+#include <functional>
 #include <vector>
 
 #include <editor/command/command_manager.h>
@@ -32,6 +35,34 @@
 #include <engine/game_elements/gameplay_manager.h>
 #include <engine/scene_management/scene_manager.h>
 
+namespace
+{
+	/**
+	 * @brief QTreeWidget that forwards drops to the panel instead of moving
+	 * the items itself. The engine is the source of truth and rebuilds the
+	 * tree from the command history.
+	 */
+	class QtHierarchyTreeWidget : public QTreeWidget
+	{
+	public:
+		explicit QtHierarchyTreeWidget(QWidget* parent = nullptr) : QTreeWidget(parent) {}
+
+		std::function<bool(QDropEvent*)> onDrop;
+
+	protected:
+		void dropEvent(QDropEvent* event) override
+		{
+			if (onDrop && onDrop(event))
+			{
+				event->setDropAction(Qt::MoveAction);
+				event->accept();
+				return;
+			}
+			event->ignore();
+		}
+	};
+}
+
 HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent)
 {
 	setObjectName("HierarchyPanel");
@@ -39,7 +70,9 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent)
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 
-	m_tree = new QTreeWidget(this);
+	QtHierarchyTreeWidget* tree = new QtHierarchyTreeWidget(this);
+	m_tree = tree;
+	tree->onDrop = [this](QDropEvent* event) { return HandleDrop(event); };
 	m_tree->setHeaderHidden(true);
 	m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -49,6 +82,12 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent)
 	// Double click is used for inline rename, keep the expand arrow for expansion.
 	m_tree->setExpandsOnDoubleClick(false);
 	m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
+	m_tree->setDragEnabled(true);
+	m_tree->setAcceptDrops(true);
+	m_tree->setDropIndicatorShown(true);
+	m_tree->setDragDropMode(QAbstractItemView::InternalMove);
+	m_tree->setDefaultDropAction(Qt::MoveAction);
+	m_tree->setDragDropOverwriteMode(false);
 	layout->addWidget(m_tree);
 
 	QObject::connect(m_tree, &QTreeWidget::itemSelectionChanged, this, [this]() { OnTreeSelectionChanged(); });
@@ -110,13 +149,16 @@ void HierarchyPanel::Refresh()
 	}
 	QScopedValueRollback<bool> refreshingGuard(m_refreshing, true);
 
-	// Keep the user's expansion state across rebuilds.
+	// Keep the user's expansion state across rebuilds. Read it from the live
+	// tree, never from m_items: a Qt-internal move can delete items behind our
+	// back and leave stale pointers in the index.
 	QSet<qulonglong> expandedIds;
-	for (auto it = m_items.cbegin(); it != m_items.cend(); ++it)
+	for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
 	{
-		if (it.value() && it.value()->isExpanded())
+		QTreeWidgetItem* item = *it;
+		if (item && item->isExpanded())
 		{
-			expandedIds.insert(it.key());
+			expandedIds.insert(item->data(0, Qt::UserRole).toULongLong());
 		}
 	}
 
@@ -199,6 +241,18 @@ void HierarchyPanel::SyncSelectionFromEditor()
 		return;
 	}
 	QScopedValueRollback<bool> syncingGuard(m_syncingSelection, true);
+
+	// The tree may have been mutated by Qt's own drag/drop code; rebuild the
+	// id -> item index from the live tree before dereferencing anything.
+	m_items.clear();
+	for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
+	{
+		QTreeWidgetItem* item = *it;
+		if (item)
+		{
+			m_items.insert(item->data(0, Qt::UserRole).toULongLong(), item);
+		}
+	}
 
 	QSignalBlocker blocker(m_tree);
 	m_tree->clearSelection();
@@ -342,6 +396,61 @@ void HierarchyPanel::OnItemChanged(QTreeWidgetItem* item, int column)
 	CommandManager::AddCommandAndExecute(command);
 }
 
+bool HierarchyPanel::HandleDrop(QDropEvent* event)
+{
+	if (!event || m_refreshing || IsRenaming())
+	{
+		return false;
+	}
+
+	// Only one GameObject is moved per drop for now; multi-selection drags
+	// stay in the tree untouched.
+	std::shared_ptr<GameObject> droppedGameObject = nullptr;
+	for (const std::weak_ptr<GameObject>& weakGameObject : Editor::GetSelectedGameObjects())
+	{
+		if (const std::shared_ptr<GameObject> gameObject = weakGameObject.lock())
+		{
+			droppedGameObject = gameObject;
+			break;
+		}
+	}
+	if (!droppedGameObject)
+	{
+		return false;
+	}
+
+	QTreeWidgetItem* targetItem = m_tree->itemAt(event->position().toPoint());
+	if (!targetItem)
+	{
+		// Dropped below the tree: move to the scene root.
+		Editor::MoveGameObject(droppedGameObject, nullptr, -1);
+		return true;
+	}
+
+	const qulonglong targetId = targetItem->data(0, Qt::UserRole).toULongLong();
+	const std::shared_ptr<GameObject> targetGameObject = FindGameObjectById(static_cast<uint64_t>(targetId));
+	if (!targetGameObject || targetGameObject == droppedGameObject)
+	{
+		return false;
+	}
+
+	const QRect itemRect = m_tree->visualItemRect(targetItem);
+	const int dropY = event->position().toPoint().y();
+	const int edge = itemRect.height() / 4;
+	GameObjectMoveMode mode = GameObjectMoveMode::Reparent;
+	if (dropY < itemRect.top() + edge)
+	{
+		mode = GameObjectMoveMode::Before;
+	}
+	else if (dropY > itemRect.bottom() - edge)
+	{
+		mode = GameObjectMoveMode::After;
+	}
+
+	Editor::MoveGameObject(droppedGameObject, targetGameObject, mode);
+	return true;
+}
+
 void HierarchyPanel::OnContextMenu(const QPoint& position)
 {
 	QTreeWidgetItem* item = m_tree->itemAt(position);
@@ -364,11 +473,24 @@ void HierarchyPanel::OnContextMenu(const QPoint& position)
 	QAction* createParentAction = menu.addAction("Create Empty Parent");
 	menu.addSeparator();
 	QAction* renameAction = menu.addAction("Rename");
+	QAction* moveToRootAction = menu.addAction("Move To Root");
 	QAction* destroyAction = menu.addAction("Destroy");
+
+	bool hasNonRootSelection = false;
+	for (const std::weak_ptr<GameObject>& weakGameObject : Editor::GetSelectedGameObjects())
+	{
+		const std::shared_ptr<GameObject> gameObject = weakGameObject.lock();
+		if (gameObject && gameObject->GetParent().lock())
+		{
+			hasNonRootSelection = true;
+			break;
+		}
+	}
 
 	createChildAction->setEnabled(hasSelection);
 	createParentAction->setEnabled(hasSelection);
 	renameAction->setEnabled(Editor::GetSelectedGameObjects().size() == 1);
+	moveToRootAction->setEnabled(hasNonRootSelection);
 	destroyAction->setEnabled(hasSelection);
 
 	QAction* chosenAction = menu.exec(m_tree->viewport()->mapToGlobal(position));
@@ -396,7 +518,7 @@ void HierarchyPanel::OnContextMenu(const QPoint& position)
 			m_tree->editItem(currentItem, 0);
 		}
 	}
-	else if (chosenAction == destroyAction)
+	else if (chosenAction == moveToRootAction)
 	{
 		std::vector<std::shared_ptr<GameObject>> selectedGameObjects;
 		for (const std::weak_ptr<GameObject>& weakGameObject : Editor::GetSelectedGameObjects())
@@ -407,14 +529,17 @@ void HierarchyPanel::OnContextMenu(const QPoint& position)
 			}
 		}
 
-		// Do not delete a child whose parent is already in the list: the undo
-		// would recreate the child twice with the same ids.
-		const std::vector<std::shared_ptr<GameObject>> gameObjectsToDelete = Editor::RemoveChildren(selectedGameObjects);
-		for (const std::shared_ptr<GameObject>& gameObject : gameObjectsToDelete)
+		// Only move the top-most selected objects, a child moved out of its
+		// selected parent is still handled by the parent's own move.
+		const std::vector<std::shared_ptr<GameObject>> gameObjectsToMove = Editor::RemoveChildren(selectedGameObjects);
+		for (const std::shared_ptr<GameObject>& gameObject : gameObjectsToMove)
 		{
-			CommandManager::AddCommandAndExecute(std::make_shared<InspectorDeleteGameObjectCommand>(*gameObject));
+			Editor::MoveGameObject(gameObject, nullptr, -1);
 		}
-		Editor::ClearSelectedGameObjects();
+	}
+	else if (chosenAction == destroyAction)
+	{
+		Editor::DeleteSelectedGameObjects();
 	}
 }
 

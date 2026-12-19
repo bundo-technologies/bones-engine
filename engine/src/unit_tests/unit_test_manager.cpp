@@ -172,6 +172,9 @@ bool UnitTestManager::StartAllTests()
 		CreateParentGameObjectCommandTest createParentGameObjectCommandTest = CreateParentGameObjectCommandTest("Create Parent GameObject Command");
 		TryTest(createParentGameObjectCommandTest);
 
+		MoveGameObjectCommandTest moveGameObjectCommandTest = MoveGameObjectCommandTest("Move GameObject Command");
+		TryTest(moveGameObjectCommandTest);
+
 		DeleteComponentCommandTest deleteComponentCommandTest = DeleteComponentCommandTest("Delete Component Command");
 		TryTest(deleteComponentCommandTest);
 
@@ -189,6 +192,9 @@ bool UnitTestManager::StartAllTests()
 
 		EditorSelectionChangedTest editorSelectionChangedTest = EditorSelectionChangedTest("Editor Selection Changed");
 		TryTest(editorSelectionChangedTest);
+
+		EditorMoveGameObjectTest editorMoveGameObjectTest = EditorMoveGameObjectTest("Editor Move GameObject");
+		TryTest(editorMoveGameObjectTest);
 
 		DebugHistoryTest debugHistoryTest = DebugHistoryTest("Debug History");
 		TryTest(debugHistoryTest);

@@ -14,6 +14,7 @@
 
 class QTreeWidget;
 class QTreeWidgetItem;
+class QDropEvent;
 class GameObject;
 
 /**
@@ -37,6 +38,7 @@ private:
 
 	void OnTreeSelectionChanged();
 	void OnItemDoubleClicked(QTreeWidgetItem* item, int column);
+	bool HandleDrop(QDropEvent* event);
 	void OnItemChanged(QTreeWidgetItem* item, int column);
 	void OnContextMenu(const QPoint& position);
 

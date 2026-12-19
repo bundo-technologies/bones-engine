@@ -81,11 +81,13 @@ public:
 	[[nodiscard]] static int FindGameObjectOrderIndex(const std::shared_ptr<GameObject>& gameObject, const std::shared_ptr<GameObject>& parent);
 
 private:
-	[[nodiscard]] bool Apply(uint64_t parentId, int index);
+	[[nodiscard]] bool Apply(uint64_t parentId, int childIndex, int absoluteIndex);
 
 	uint64_t m_movedGameObjectId = 0;
 	uint64_t m_newParentId = 0;
-	int m_newIndex = -1;
+	int m_newChildIndex = -1;
+	int m_newAbsoluteIndex = -1;
 	uint64_t m_oldParentId = 0;
-	int m_oldIndex = -1;
+	int m_oldChildIndex = -1;
+	int m_oldAbsoluteIndex = -1;
 };

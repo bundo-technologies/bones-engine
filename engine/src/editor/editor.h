@@ -118,6 +118,11 @@ public:
 	static void DeleteSelectedGameObjects();
 
 	/**
+	* @brief Duplicate all the selected GameObjects (and their children)
+	*/
+	static void DuplicateSelectedGameObjects();
+
+	/**
 	* @brief Create a new file with the given name and type
 	* @param fileName Name of the file
 	* @param type Type of the file

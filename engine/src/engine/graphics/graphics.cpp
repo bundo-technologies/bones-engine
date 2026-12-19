@@ -7,6 +7,7 @@
 #include "graphics.h"
 
 #include <algorithm>
+#include <limits>
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 #include <glad/gl.h>
 #endif
@@ -780,6 +781,107 @@ void Graphics::DrawSubMesh(const Vector3& position, const Quaternion& rotation, 
 }
 
 #if defined(EDITOR)
+
+namespace
+{
+	/**
+	 * @brief Slab test between a ray and an axis-aligned box.
+	 * @return True when the box is hit, with the distance along the ray.
+	 */
+	bool IntersectRayAabb(const Vector3& boxMin, const Vector3& boxMax, const Vector3& origin, const Vector3& inverseDirection, float& distance)
+	{
+		float tMin = 0.0f;
+		float tMax = std::numeric_limits<float>::max();
+
+		const float origins[3] = { origin.x, origin.y, origin.z };
+		const float inverseDirections[3] = { inverseDirection.x, inverseDirection.y, inverseDirection.z };
+		const float boxMins[3] = { boxMin.x, boxMin.y, boxMin.z };
+		const float boxMaxs[3] = { boxMax.x, boxMax.y, boxMax.z };
+
+		for (int axis = 0; axis < 3; axis++)
+		{
+			float t1 = (boxMins[axis] - origins[axis]) * inverseDirections[axis];
+			float t2 = (boxMaxs[axis] - origins[axis]) * inverseDirections[axis];
+			if (t1 > t2)
+				std::swap(t1, t2);
+			tMin = std::max(tMin, t1);
+			tMax = std::min(tMax, t2);
+			if (tMax < tMin)
+				return false;
+		}
+
+		distance = tMin;
+		return true;
+	}
+}
+
+std::weak_ptr<GameObject> Graphics::PickGameObjectAt(const float screenX, const float screenY)
+{
+	// The Qt viewport displays the editor camera, so pick through it rather
+	// than through whichever camera was drawn last.
+	std::shared_ptr<Camera> editorCamera;
+	for (const std::weak_ptr<Camera>& weakCamera : cameras)
+	{
+		const std::shared_ptr<Camera> camera = weakCamera.lock();
+		if (camera && camera->IsEditorCamera() && camera->IsEnabled() && camera->GetGameObjectRaw()->IsLocalActive())
+		{
+			editorCamera = camera;
+			break;
+		}
+	}
+	if (!editorCamera)
+		return std::weak_ptr<GameObject>();
+
+	const Vector3 rayDirection = editorCamera->GetScreenRayDirection(screenX, screenY);
+	if (rayDirection.SquaredMagnitude() <= 0.0f)
+		return std::weak_ptr<GameObject>();
+
+	const Vector3 rayOrigin = editorCamera->GetTransform()->GetPosition();
+	// Avoid the 0 * inf NaN of a component that is exactly zero.
+	const Vector3 inverseDirection(
+		rayDirection.x != 0.0f ? 1.0f / rayDirection.x : 1e30f,
+		rayDirection.y != 0.0f ? 1.0f / rayDirection.y : 1e30f,
+		rayDirection.z != 0.0f ? 1.0f / rayDirection.z : 1e30f);
+
+	std::shared_ptr<GameObject> nearestGameObject;
+	float nearestDistance = std::numeric_limits<float>::max();
+
+	for (IDrawable* drawable : s_orderedIDrawable)
+	{
+		MeshRenderer* meshRenderer = dynamic_cast<MeshRenderer*>(drawable);
+		if (!meshRenderer || !meshRenderer->IsEnabled() || !meshRenderer->GetGameObjectRaw()->IsLocalActive())
+			continue;
+
+		const std::shared_ptr<MeshData>& meshData = meshRenderer->GetMeshData();
+		if (!meshData)
+			continue;
+
+		const Vector3& min = meshData->GetMinBoundingBox();
+		const Vector3& max = meshData->GetMaxBoundingBox();
+		const glm::mat4& matrix = meshRenderer->GetTransformRaw()->GetTransformationMatrix();
+		const Vector3 transformedMin(matrix * glm::vec4(min.x, min.y, min.z, 1.0f));
+		const Vector3 transformedMax(matrix * glm::vec4(max.x, max.y, max.z, 1.0f));
+
+		// The model matrix mirrors X; undo it like the legacy SceneMenu picking.
+		const Vector3 boxMin(
+			std::min(-transformedMin.x, -transformedMax.x),
+			std::min(transformedMin.y, transformedMax.y),
+			std::min(transformedMin.z, transformedMax.z));
+		const Vector3 boxMax(
+			std::max(-transformedMin.x, -transformedMax.x),
+			std::max(transformedMin.y, transformedMax.y),
+			std::max(transformedMin.z, transformedMax.z));
+
+		float distance = 0.0f;
+		if (IntersectRayAabb(boxMin, boxMax, rayOrigin, inverseDirection, distance) && distance < nearestDistance)
+		{
+			nearestDistance = distance;
+			nearestGameObject = meshRenderer->GetGameObject();
+		}
+	}
+
+	return nearestGameObject;
+}
 
 void Graphics::DrawSelectedItemBoundingBox()
 {
