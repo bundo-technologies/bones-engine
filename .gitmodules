@@ -1,0 +1,6 @@
+[submodule "bones_audio"]
+	path = modules/bones_audio
+	url = https://github.com/bundo-technologies/bones_audio
+[submodule "bones_rhi"]
+	path = modules/bones_rhi
+	url = https://github.com/bundo-technologies/bones_rhi
