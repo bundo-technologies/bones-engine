@@ -6,8 +6,11 @@
 
 #pragma once
 
+#if !defined(BONES_AUDIO_NIM)
+
 /**
  * [Internal]
+ * Legacy C++ audio stream. The Nim bones_audio module decodes clips itself.
  */
 
 #include <cstdint>
@@ -98,3 +101,5 @@ private:
 	AudioType m_type = AudioType::Null;
 	uint32_t m_channelCount = 0;
 };
+
+#endif // !defined(BONES_AUDIO_NIM)

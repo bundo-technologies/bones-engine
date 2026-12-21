@@ -14,18 +14,24 @@
 #include <memory>
 #include <mutex> // std::mutex
 
+#if !defined(BONES_AUDIO_NIM)
 #if defined(__PS3__)
 #include <sys/mutex.h>
 #include <sys/thread.h>
 #else
 #include <thread>
 #endif
+#endif
 
 #include "audio_source.h"
+
+#if !defined(BONES_AUDIO_NIM)
 #include <engine/audio/audio_clip_stream.h>
+#endif
 
 class AudioClip;
 
+#if !defined(BONES_AUDIO_NIM)
 class PlayedSound
 {
 public:
@@ -60,6 +66,7 @@ public:
 
 private:
 };
+#endif // !defined(BONES_AUDIO_NIM)
 
 class MyMutex
 {
@@ -114,6 +121,11 @@ public:
 	static void Stop();
 
 	/**
+	* @brief Update the audio backend (pump the mixer, sync the voices)
+	*/
+	static void Update();
+
+	/**
 	* @brief Remove an audio source
 	* @param audioSource Audio source
 	*/
@@ -132,22 +144,58 @@ public:
 	static void StopAudioSource(const std::shared_ptr<AudioSource>& audioSource);
 
 	/**
+	* @brief Pause an audio source
+	* @param audioSource Audio source
+	*/
+	static void PauseAudioSource(const std::shared_ptr<AudioSource>& audioSource);
+
+	/**
+	* @brief Resume an audio source
+	* @param audioSource Audio source
+	*/
+	static void ResumeAudioSource(const std::shared_ptr<AudioSource>& audioSource);
+
+	/**
 	* @brief Stop all sounds reading an audio clip and wait until they are deleted (to be able to free the clip memory)
 	*/
 	static void StopAudioClip(const AudioClip& audioClip);
 
+	/**
+	* @brief Check if an audio source has a voice (playing or paused)
+	*/
+	[[nodiscard]] static bool IsSourceActive(const std::shared_ptr<AudioSource>& audioSource);
+
+	/**
+	* @brief Check if an audio source is playing
+	*/
+	[[nodiscard]] static bool IsSourcePlaying(const std::shared_ptr<AudioSource>& audioSource);
+
+	/**
+	* @brief Get the playback position of an audio source, in seconds
+	*/
+	[[nodiscard]] static float GetSourcePosition(const std::shared_ptr<AudioSource>& audioSource);
+
+	/**
+	* @brief Get the playback duration of an audio source, in seconds (0 when unknown)
+	*/
+	[[nodiscard]] static float GetSourceDuration(const std::shared_ptr<AudioSource>& audioSource);
+
+#if !defined(BONES_AUDIO_NIM)
 	static bool s_isAdding;
 	static Channel* s_channel;
 	static MyMutex* s_myMutex;
 
 	static void FillChannelBuffer(short* buffer, uint64_t length, Channel* channel);
+#endif
 
 private:
+#if !defined(BONES_AUDIO_NIM)
 #if defined(_WIN32) || defined(_WIN64)
 	static std::thread sendAudioThread;
 	static std::thread fillBufferThread;
 #elif defined(__PS3__)
 	static sys_ppu_thread_t sendAudioThread;
 	static sys_ppu_thread_t fillBufferThread;
+#endif
 #endif
 };

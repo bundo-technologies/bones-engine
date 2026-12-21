@@ -8,7 +8,12 @@
 
 #include <cstring>
 
-#if defined(_WIN32) || defined(_WIN64)
+#if defined(BONES_AUDIO_NIM)
+#include <unordered_map>
+#include <algorithm>
+
+#include <bones_audio/bindings/audio.h>
+#elif defined(_WIN32) || defined(_WIN64)
 #include <thread>
 #include <chrono>
 #include <windows.h>
@@ -32,8 +37,12 @@ audioPortConfig config;
 #endif
 
 #include "audio_clip.h"
+#if !defined(BONES_AUDIO_NIM)
 #include "audio_clip_stream.h"
+#endif
 #include <engine/engine.h>
+#include <engine/file_system/file.h>
+#include <engine/asset_management/project_manager.h>
 #include <engine/tools/profiler_benchmark.h>
 #include <engine/game_elements/gameplay_manager.h>
 #include <engine/debug/debug.h>
@@ -42,6 +51,328 @@ audioPortConfig config;
 #include <engine/constants.h>
 #include <engine/tools/endian_utils.h>
 
+#if defined(BONES_AUDIO_NIM)
+
+namespace
+{
+	struct NimVoice
+	{
+		std::weak_ptr<AudioSource> source;
+		std::shared_ptr<AudioClip> audioClip;
+		int voice = 0;
+		uint32_t lastPosition = 0;
+		uint32_t durationFrames = 0;
+		bool pausedByGameState = false;
+	};
+
+	struct NimClip
+	{
+		int clip = 0;
+		int voiceCount = 0;
+		std::shared_ptr<AudioClip> audioClip;
+	};
+
+	std::unordered_map<const AudioClip*, NimClip> s_nimClips;
+	std::vector<NimVoice> s_nimVoices;
+	constexpr uint32_t s_nimAudioRate = 48000; // bones_audio mixer rate
+
+	bool IsVoiceActive(int voice)
+	{
+		if (voice <= 0)
+			return false;
+
+		// The module encodes the slot generation in the id: comparing the
+		// active slot id rejects a voice id recycled by another sound.
+		for (int slot = 0; slot < 32; slot++)
+		{
+			if (ba_voice_active_id(slot) == voice)
+				return true;
+		}
+		return false;
+	}
+
+	void ReleaseClip(const std::shared_ptr<AudioClip>& audioClip)
+	{
+		auto it = s_nimClips.find(audioClip.get());
+		if (it == s_nimClips.end())
+			return;
+
+		it->second.voiceCount--;
+		if (it->second.voiceCount <= 0)
+		{
+			ba_clip_close(it->second.clip);
+			s_nimClips.erase(it);
+		}
+	}
+
+	void RemoveVoice(size_t index, bool stopVoice)
+	{
+		const NimVoice voice = s_nimVoices[index];
+		if (stopVoice)
+			ba_voice_stop(voice.voice);
+		s_nimVoices.erase(s_nimVoices.begin() + index);
+		ReleaseClip(voice.audioClip);
+	}
+
+	int FindVoice(const std::shared_ptr<AudioSource>& source)
+	{
+		if (!source)
+			return -1;
+
+		for (size_t i = 0; i < s_nimVoices.size(); i++)
+		{
+			if (s_nimVoices[i].source.lock() == source)
+				return static_cast<int>(i);
+		}
+		return -1;
+	}
+
+	void StopSourceVoices(const std::shared_ptr<AudioSource>& source)
+	{
+		int index = FindVoice(source);
+		while (index != -1)
+		{
+			RemoveVoice(static_cast<size_t>(index), true);
+			index = FindVoice(source);
+		}
+	}
+
+	int OpenClip(const std::shared_ptr<AudioClip>& audioClip, bool storedInMemory, const void* memoryData, int memorySize, const char* filePath)
+	{
+		if (!audioClip)
+			return 0;
+
+		auto it = s_nimClips.find(audioClip.get());
+		if (it != s_nimClips.end())
+			return it->second.clip;
+
+		int clip = 0;
+		if (storedInMemory && memoryData && memorySize > 0)
+		{
+			clip = ba_clip_open_memory(memoryData, memorySize);
+		}
+		else if (filePath && filePath[0] != '\0')
+		{
+			clip = ba_clip_open_file(filePath);
+		}
+
+		if (clip > 0)
+		{
+			NimClip& state = s_nimClips[audioClip.get()];
+			state.clip = clip;
+			state.voiceCount = 0;
+			state.audioClip = audioClip;
+		}
+		return clip;
+	}
+}
+
+int AudioManager::Init()
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	// The module starts the device. A machine without a device is not an
+	// error: the game keeps running silently.
+	const std::string root = ProjectManager::IsProjectLoaded() ? ProjectManager::GetAssetFolderPath() : std::string();
+	ba_init(root.c_str());
+	return 0;
+}
+
+void AudioManager::Stop()
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	for (NimVoice& voice : s_nimVoices)
+		ba_voice_stop(voice.voice);
+	s_nimVoices.clear();
+
+	for (auto& clip : s_nimClips)
+		ba_clip_close(clip.second.clip);
+	s_nimClips.clear();
+
+	ba_shutdown();
+}
+
+void AudioManager::Update()
+{
+	ba_update();
+
+	// Sync the voices with their sources and drop the ones that ended
+	for (size_t i = s_nimVoices.size(); i > 0; i--)
+	{
+		const size_t index = i - 1;
+		NimVoice& voice = s_nimVoices[index];
+		const std::shared_ptr<AudioSource> source = voice.source.lock();
+		if (!source || !IsVoiceActive(voice.voice))
+		{
+			if (source)
+				source->m_isPlaying = false;
+			RemoveVoice(index, false);
+			continue;
+		}
+
+		ba_voice_set_gain(voice.voice, source->GetVolume());
+		ba_voice_set_pan(voice.voice, source->GetPanning() * 2.0f - 1.0f);
+		ba_voice_set_loop(voice.voice, source->IsLooping() ? 1 : 0);
+
+		// The legacy mixer only mixed game sounds while the game was
+		// playing; keep that behaviour by pausing the voices.
+		const bool gameAllows = source->m_isEditor || GameplayManager::GetGameState() == GameState::Playing;
+		if (!gameAllows && !voice.pausedByGameState)
+		{
+			ba_voice_pause(voice.voice);
+			voice.pausedByGameState = true;
+		}
+		else if (gameAllows && voice.pausedByGameState)
+		{
+			ba_voice_resume(voice.voice);
+			voice.pausedByGameState = false;
+		}
+	}
+}
+
+void AudioManager::PlayAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	if (!audioSource)
+		return;
+
+	StopSourceVoices(audioSource);
+
+	const std::shared_ptr<AudioClip> audioClip = audioSource->GetAudioClip();
+	if (!audioClip)
+		return;
+
+	const AudioClip::AudioMemory& memory = audioClip->GetAudioMemory();
+	const bool storedInMemory = audioClip->IsStoredInMemory();
+	const std::shared_ptr<File> file = audioClip->GetFile();
+	const std::string filePath = file ? file->GetPath() : std::string();
+	const int clip = OpenClip(audioClip, storedInMemory, memory.m_data, static_cast<int>(memory.m_dataLength), filePath.c_str());
+	if (clip == 0)
+	{
+		audioSource->m_isPlaying = false;
+		return;
+	}
+
+	// Count the pending voice before starting it, so a failure releases the
+	// clip exactly once.
+	s_nimClips[audioClip.get()].voiceCount++;
+
+	const float pan = audioSource->GetPanning() * 2.0f - 1.0f;
+	const int voice = ba_voice_play(clip, audioSource->GetVolume(), pan, audioSource->IsLooping() ? 1 : 0);
+	if (voice == 0)
+	{
+		ReleaseClip(audioClip);
+		audioSource->m_isPlaying = false;
+		return;
+	}
+
+	NimVoice newVoice;
+	newVoice.source = audioSource;
+	newVoice.audioClip = audioClip;
+	newVoice.voice = voice;
+	s_nimVoices.push_back(newVoice);
+
+	audioSource->m_isPlaying = true;
+}
+
+void AudioManager::StopAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+
+	if (audioSource)
+	{
+		StopSourceVoices(audioSource);
+		audioSource->m_isPlaying = false;
+	}
+}
+
+void AudioManager::PauseAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	const int index = FindVoice(audioSource);
+	if (index != -1)
+		ba_voice_pause(s_nimVoices[index].voice);
+}
+
+void AudioManager::ResumeAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	const int index = FindVoice(audioSource);
+	if (index != -1)
+		ba_voice_resume(s_nimVoices[index].voice);
+}
+
+void AudioManager::RemoveAudioSource(AudioSource* audioSource)
+{
+	for (size_t i = s_nimVoices.size(); i > 0; i--)
+	{
+		const size_t index = i - 1;
+		const std::shared_ptr<AudioSource> source = s_nimVoices[index].source.lock();
+		if (!source || source.get() == audioSource)
+			RemoveVoice(index, true);
+	}
+}
+
+void AudioManager::StopAudioClip(const AudioClip& audioClip)
+{
+	const auto it = s_nimClips.find(&audioClip);
+	if (it != s_nimClips.end())
+	{
+		ba_clip_close(it->second.clip);
+		s_nimClips.erase(it);
+	}
+
+	for (size_t i = s_nimVoices.size(); i > 0; i--)
+	{
+		const size_t index = i - 1;
+		if (s_nimVoices[index].audioClip.get() == &audioClip)
+		{
+			if (const std::shared_ptr<AudioSource> source = s_nimVoices[index].source.lock())
+				source->m_isPlaying = false;
+			s_nimVoices.erase(s_nimVoices.begin() + index);
+		}
+	}
+}
+
+bool AudioManager::IsSourceActive(const std::shared_ptr<AudioSource>& audioSource)
+{
+	return FindVoice(audioSource) != -1;
+}
+
+bool AudioManager::IsSourcePlaying(const std::shared_ptr<AudioSource>& audioSource)
+{
+	const int index = FindVoice(audioSource);
+	return index != -1 && ba_voice_is_playing(s_nimVoices[index].voice) != 0;
+}
+
+float AudioManager::GetSourcePosition(const std::shared_ptr<AudioSource>& audioSource)
+{
+	const int index = FindVoice(audioSource);
+	if (index == -1)
+		return 0.0f;
+
+	NimVoice& voice = s_nimVoices[index];
+	const uint32_t position = ba_voice_position(voice.voice);
+	// The ABI does not expose the clip length: learn it when a looping voice
+	// wraps around, and use it for the progress bar.
+	if (voice.lastPosition != 0 && position < voice.lastPosition)
+		voice.durationFrames = std::max(voice.durationFrames, voice.lastPosition);
+	voice.lastPosition = position;
+
+	return static_cast<float>(position) / static_cast<float>(s_nimAudioRate);
+}
+
+float AudioManager::GetSourceDuration(const std::shared_ptr<AudioSource>& audioSource)
+{
+	const int index = FindVoice(audioSource);
+	if (index == -1)
+		return 0.0f;
+
+	return static_cast<float>(s_nimVoices[index].durationFrames) / static_cast<float>(s_nimAudioRate);
+}
+
+#else
+
 bool AudioManager::s_isAdding = false;
 Channel* AudioManager::s_channel;
 constexpr int buffSize = 1024 * 16;
@@ -49,12 +380,14 @@ int halfBuffSize = 0;
 int quarterBuffSize = 0;
 MyMutex* AudioManager::s_myMutex = nullptr;
 
+#if !defined(BONES_AUDIO_NIM)
 #if defined(_WIN32) || defined(_WIN64)
 std::thread AudioManager::sendAudioThread;
 std::thread AudioManager::fillBufferThread;
 #elif defined(__PS3__)
 sys_ppu_thread_t AudioManager::sendAudioThread;
 sys_ppu_thread_t AudioManager::fillBufferThread;
+#endif
 #endif
 
 static_assert(buffSize % 16 == 0, "buffSize must be a multiple of 16");
@@ -543,6 +876,103 @@ PlayedSound::~PlayedSound()
 	free(m_buffer);
 }
 
+void AudioManager::Update()
+{
+	// The legacy mixer runs in its own fill thread.
+}
+
+void AudioManager::PauseAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	// The legacy mixer reads AudioSource::m_isPlaying.
+	(void)audioSource;
+}
+
+void AudioManager::ResumeAudioSource(const std::shared_ptr<AudioSource>& audioSource)
+{
+	// The legacy mixer reads AudioSource::m_isPlaying.
+	(void)audioSource;
+}
+
+bool AudioManager::IsSourceActive(const std::shared_ptr<AudioSource>& audioSource)
+{
+	if (!audioSource || !s_channel)
+		return false;
+
+	s_myMutex->Lock();
+	bool found = false;
+	for (PlayedSound* playedSound : s_channel->m_playedSounds)
+	{
+		if (!playedSound->m_needRemove && playedSound->m_audioSource.lock() == audioSource)
+		{
+			found = true;
+			break;
+		}
+	}
+	s_myMutex->Unlock();
+	return found;
+}
+
+bool AudioManager::IsSourcePlaying(const std::shared_ptr<AudioSource>& audioSource)
+{
+	if (!audioSource || !s_channel)
+		return false;
+
+	s_myMutex->Lock();
+	bool playing = false;
+	for (PlayedSound* playedSound : s_channel->m_playedSounds)
+	{
+		if (!playedSound->m_needRemove && playedSound->m_audioSource.lock() == audioSource)
+		{
+			playing = playedSound->m_isPlaying;
+			break;
+		}
+	}
+	s_myMutex->Unlock();
+	return playing;
+}
+
+float AudioManager::GetSourcePosition(const std::shared_ptr<AudioSource>& audioSource)
+{
+	if (!audioSource || !s_channel)
+		return 0.0f;
+
+	float position = 0.0f;
+	s_myMutex->Lock();
+	for (PlayedSound* playedSound : s_channel->m_playedSounds)
+	{
+		if (!playedSound->m_needRemove && playedSound->m_audioSource.lock() == audioSource && playedSound->m_audioClipStream)
+		{
+			const uint32_t frequency = playedSound->m_audioClipStream->GetFrequency();
+			if (frequency != 0)
+				position = static_cast<float>(playedSound->m_audioSeekPosition) / static_cast<float>(frequency);
+			break;
+		}
+	}
+	s_myMutex->Unlock();
+	return position;
+}
+
+float AudioManager::GetSourceDuration(const std::shared_ptr<AudioSource>& audioSource)
+{
+	if (!audioSource || !s_channel)
+		return 0.0f;
+
+	float duration = 0.0f;
+	s_myMutex->Lock();
+	for (PlayedSound* playedSound : s_channel->m_playedSounds)
+	{
+		if (!playedSound->m_needRemove && playedSound->m_audioSource.lock() == audioSource && playedSound->m_audioClipStream)
+		{
+			const uint32_t frequency = playedSound->m_audioClipStream->GetFrequency();
+			if (frequency != 0)
+				duration = static_cast<float>(playedSound->m_audioClipStream->GetSampleCount()) / static_cast<float>(frequency);
+			break;
+		}
+	}
+	s_myMutex->Unlock();
+	return duration;
+}
+
 void AudioManager::PlayAudioSource(const std::shared_ptr<AudioSource>& audioSource)
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
@@ -697,6 +1127,8 @@ void AudioManager::RemoveAudioSource(AudioSource* audioSource)
 
 	AudioManager::s_myMutex->Unlock();
 }
+
+#endif // BONES_AUDIO_NIM
 
 MyMutex::MyMutex([[maybe_unused]] const std::string& mutexName)
 {

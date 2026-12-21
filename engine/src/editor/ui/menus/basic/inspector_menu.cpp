@@ -284,6 +284,52 @@ void InspectorMenu::DrawFilePreview()
 		}
 		else if (loadedPreview->m_fileType == FileType::File_Audio) // Draw audio preview
 		{
+#if defined(BONES_AUDIO_NIM)
+			const std::shared_ptr<AudioSource> audioSource = Editor::s_audioSource.lock();
+			if (!audioSource)
+			{
+				ImGui::Text("No audio source available");
+			}
+			else if (AudioManager::IsSourceActive(audioSource))
+			{
+				if (AudioManager::IsSourcePlaying(audioSource))
+				{
+					if (ImGui::Button("Pause audio"))
+						audioSource->Pause();
+				}
+				else
+				{
+					if (ImGui::Button("Resume audio"))
+						audioSource->Resume();
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Stop audio"))
+				{
+					audioSource->Stop();
+					m_isPlayingAudio = false;
+				}
+
+				const float position = AudioManager::GetSourcePosition(audioSource);
+				const float duration = AudioManager::GetSourceDuration(audioSource);
+				// bones_audio decodes the clip at open time and does not expose its
+				// length yet: the duration is learned when a looping voice wraps.
+				if (duration > 0.0f)
+					ImGui::ProgressBar(position / duration, ImVec2(-1.0f, 0.0f));
+				else
+					ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1.0f, 0.0f), "");
+				ImGui::Text("%.2fs", position);
+			}
+			else
+			{
+				if (ImGui::Button("Play audio"))
+				{
+					audioSource->Stop();
+					audioSource->SetAudioClip(std::dynamic_pointer_cast<AudioClip>(loadedPreview));
+					audioSource->Play();
+					m_isPlayingAudio = true;
+				}
+			}
+#else
 			const size_t playedSoundCount = AudioManager::s_channel->m_playedSounds.size();
 			AudioClipStream* stream = nullptr;
 			PlayedSound* playedSound = nullptr;
@@ -391,6 +437,7 @@ void InspectorMenu::DrawFilePreview()
 				ImGui::SetCursorPosX(availSize.x / 2 - infoTextSize.x / 2 + cursorPos.x);
 				ImGui::Text("%s", infoText.c_str());
 			}
+#endif
 		}
 		else
 			ImGui::Text("No preview available");
@@ -430,6 +477,10 @@ void InspectorMenu::DrawFileInfo(FileReference& selectedFileReference)
 	bool disableMetaView = false;
 	if (loadedPreview && loadedPreview->m_fileType == FileType::File_Audio) // Draw audio preview
 	{
+#if defined(BONES_AUDIO_NIM)
+		const std::shared_ptr<AudioSource> audioSource = Editor::s_audioSource.lock();
+		disableMetaView = audioSource && AudioManager::IsSourceActive(audioSource);
+#else
 		const size_t playedSoundCount = AudioManager::s_channel->m_playedSounds.size();
 		AudioClipStream* stream = nullptr;
 		for (size_t i = 0; i < playedSoundCount; i++)
@@ -441,6 +492,7 @@ void InspectorMenu::DrawFileInfo(FileReference& selectedFileReference)
 				break;
 			}
 		}
+#endif
 	}
 
 	if (metaReflection.size() != 0 && !disableMetaView)

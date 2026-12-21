@@ -40,6 +40,7 @@ public:
 protected:
 	friend class AudioClipStream;
 	friend class ProjectManager;
+	friend class AudioManager;
 
 	[[nodiscard]] ReflectiveData GetReflectiveData() override;
 	[[nodiscard]] ReflectiveData GetMetaReflectiveData(AssetPlatform platform) override;

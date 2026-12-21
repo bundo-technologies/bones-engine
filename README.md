@@ -36,7 +36,7 @@ The build uses [Zig](https://ziglang.org/) 0.17 or newer.
 On Linux, install the dependencies first (Arch):
 
 ```sh
-sudo pacman -S sdl3 freetype2 assimp curl openssl vulkan-headers qt6-base gcc pkgconf
+sudo pacman -S sdl3 freetype2 assimp curl openssl vulkan-headers qt6-base gcc nim pkgconf
 ```
 
 Then:
@@ -89,6 +89,19 @@ The editor and the runtime are separate builds. A runtime build needs the game s
 zig build -Deditor=false -Dgame-source=tests/runtime_game
 ./zig-out/bin/bones_runtime --version
 ```
+
+### Modules (Nim)
+
+Third-party and in-house modules live in `modules/` as git submodules and are
+written in Nim behind a C ABI. `bones_audio` is linked today: on native builds
+`zig build` compiles it with the system Nim compiler into a self-contained
+static library and defines `BONES_AUDIO_NIM`, so the engine audio uses the
+`ba_*` API instead of the legacy C++ mixer. Cross-compiled targets (Windows,
+PS3) keep the legacy path until Nim codegen is wired for them; pass
+`-Dnim-audio=false` to build natively without the module.
+
+The submodule pins resolve through the local sibling checkouts
+(`.git/config` URL overrides) until the module repositories are pushed.
 
 ### Tests
 

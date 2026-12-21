@@ -6,7 +6,9 @@
 
 #include "audio_source.h"
 
+#if !defined(BONES_AUDIO_NIM)
 #include <thread>
+#endif
 
 #if defined(EDITOR)
 #include <editor/rendering/gizmo.h>
@@ -78,7 +80,9 @@ void AudioSource::Play()
 	{
 		m_isPlaying = true;
 		const std::shared_ptr<AudioSource> sharedThis = GetThisShared();
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_AUDIO_NIM)
+		AudioManager::PlayAudioSource(sharedThis);
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 		std::thread t(&AudioManager::PlayAudioSource, sharedThis);
 		t.detach();
 		//AudioManager::PlayAudioSource(GetThisShared());
@@ -93,12 +97,14 @@ void AudioSource::Resume()
 	if (m_audioClip != nullptr)
 	{
 		m_isPlaying = true;
+		AudioManager::ResumeAudioSource(GetThisShared());
 	}
 }
 
 void AudioSource::Pause()
 {
 	m_isPlaying = false;
+	AudioManager::PauseAudioSource(GetThisShared());
 }
 
 void AudioSource::Stop()

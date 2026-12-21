@@ -3,6 +3,8 @@
 // Copyright (c) 2022-2026 Gregory Machefer (Fewnity)
 //
 // This file is part of Bones Engine
+#if !defined(BONES_AUDIO_NIM)
+
 #include "audio_clip_stream.h"
 
 #include <memory>
@@ -243,3 +245,5 @@ void AudioClipStream::SetSeek(uint64_t seekPosition)
 		drwav_seek_to_pcm_frame(m_wavStream, seekPosition);
 	}
 }
+
+#endif // !defined(BONES_AUDIO_NIM)

@@ -582,6 +582,7 @@ void Engine::Loop()
 
 			// Update time, inputs and network
 			Time::UpdateTime();
+			AudioManager::Update();
 			InputSystem::ClearInputs();
 			NetworkManager::Update();
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
