@@ -4,9 +4,681 @@
 //
 // This file is part of Bones Engine
 
+// Two OpenGL RHI backends live in this file:
+// - BONES_RHI_NIM (native build): thin adapter over the bones_rhi core C ABI
+//   (modules/bones_rhi, bindings/rhi_core.h). The Nim library is linked by the
+//   native build.
+// - Otherwise (cross-compiled targets such as Windows or PS3): the
+//   self-contained C++ OpenGL backend, kept until the Nim codegen exists for
+//   every target.
+
 #include "rhi_opengl.h"
 
 #if !defined(__PS3__)
+
+#if defined(BONES_RHI_NIM)
+
+#if defined(__LINUX__)
+#include <dlfcn.h>
+#elif defined(_WIN32) || defined(_WIN64)
+#include <windows.h>
+#endif
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// The core C ABI is a plain C interface: give it C linkage when included from C++.
+extern "C"
+{
+#include <bones_rhi/bindings/rhi_core.h>
+}
+
+namespace bones::rhi
+{
+namespace
+{
+	// -----------------------------------------------------------------------
+	// GL entry point loader
+	// -----------------------------------------------------------------------
+
+	/**
+	 * @brief Resolve an OpenGL entry point for the current context.
+	 *
+	 * bones_rhi loads every GL function through this callback, so the engine
+	 * keeps owning the context/loader choice. The Qt editor does not
+	 * initialize SDL video, therefore SDL_GL_GetProcAddress is not usable
+	 * there and the platform GL entry point is used directly.
+	 */
+	void* GetGLProcAddress(const char* name)
+	{
+#if defined(__LINUX__)
+		using GetProcAddressProc = void* (*)(const unsigned char*);
+		static void* glLibrary = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+		static GetProcAddressProc getProcAddress = glLibrary != nullptr
+			? reinterpret_cast<GetProcAddressProc>(dlsym(glLibrary, "glXGetProcAddressARB"))
+			: nullptr;
+
+		void* proc = getProcAddress != nullptr ? getProcAddress(reinterpret_cast<const unsigned char*>(name)) : nullptr;
+		// Some drivers only return extensions from glXGetProcAddressARB.
+		if (proc == nullptr && glLibrary != nullptr)
+			proc = dlsym(glLibrary, name);
+		return proc;
+#elif defined(_WIN32) || defined(_WIN64)
+		void* proc = reinterpret_cast<void*>(wglGetProcAddress(name));
+		if (proc == nullptr || proc == reinterpret_cast<void*>(1) || proc == reinterpret_cast<void*>(2)
+			|| proc == reinterpret_cast<void*>(3) || proc == reinterpret_cast<void*>(-1))
+		{
+			static HMODULE opengl32 = LoadLibraryA("opengl32.dll");
+			if (opengl32 != nullptr)
+				proc = reinterpret_cast<void*>(GetProcAddress(opengl32, name));
+		}
+		return proc;
+#else
+		(void)name;
+		return nullptr;
+#endif
+	}
+
+	void* OpenGLProcLoader(void* user, const char* name)
+	{
+		(void)user;
+		return GetGLProcAddress(name);
+	}
+
+	// -----------------------------------------------------------------------
+	// Enum helpers
+	// -----------------------------------------------------------------------
+
+	/**
+	 * @brief Convert an engine enum to its bones_rhi C ABI counterpart.
+	 *
+	 * The C ABI mirrors the engine enum values on purpose (see rhi_core.h), so
+	 * the conversion is a static cast of the underlying value.
+	 */
+	template <typename CoreType, typename EngineType>
+	CoreType ToCore(const EngineType value)
+	{
+		return static_cast<CoreType>(static_cast<std::underlying_type_t<EngineType>>(value));
+	}
+
+	Backend ToEngineBackend(const RhiBackend backend)
+	{
+		switch (backend)
+		{
+		case RHI_BACKEND_VULKAN: return Backend::Vulkan;
+		case RHI_BACKEND_RSX: return Backend::RSX;
+		case RHI_BACKEND_OPENGL:
+		default: return Backend::OpenGL;
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Buffer
+	// -----------------------------------------------------------------------
+
+	class GLBuffer final : public Buffer
+	{
+	public:
+		GLBuffer(const RhiDevice device, const BufferDesc& desc, const void* initialData)
+			: m_device(device)
+		{
+			RhiCoreBufferDesc coreDesc{};
+			coreDesc.size = desc.size;
+			coreDesc.usage = ToCore<RhiBufferUsage>(desc.usage);
+			coreDesc.debugName = desc.debugName;
+			m_handle = rhi_core_create_buffer(device, &coreDesc, initialData);
+		}
+
+		~GLBuffer() override
+		{
+			if (m_handle != 0)
+				rhi_core_destroy_buffer(m_handle);
+		}
+
+		void Update(const void* data, const uint64_t size, const uint64_t offset)
+		{
+			if (m_handle == 0 || data == nullptr || size == 0)
+				return;
+
+			rhi_core_update_buffer(m_device, m_handle, data, size, offset);
+		}
+
+		[[nodiscard]] uint64_t GetSize() const override
+		{
+			return m_handle != 0 ? rhi_core_buffer_size(m_handle) : 0;
+		}
+
+		[[nodiscard]] uintptr_t GetNativeHandle() const override
+		{
+			return m_handle != 0 ? rhi_core_buffer_native(m_handle) : 0;
+		}
+
+		[[nodiscard]] RhiBuffer GetHandle() const
+		{
+			return m_handle;
+		}
+
+	private:
+		RhiDevice m_device = 0;
+		RhiBuffer m_handle = 0;
+	};
+
+	// -----------------------------------------------------------------------
+	// Texture
+	// -----------------------------------------------------------------------
+
+	class GLTexture final : public Texture
+	{
+	public:
+		GLTexture(const RhiTexture handle, const TextureDesc& desc, const bool ownsHandle)
+			: m_handle(handle), m_desc(desc), m_ownsHandle(ownsHandle) { }
+
+		~GLTexture() override
+		{
+			if (m_ownsHandle && m_handle != 0)
+				rhi_core_destroy_texture(m_handle);
+		}
+
+		[[nodiscard]] const TextureDesc& GetDesc() const override
+		{
+			return m_desc;
+		}
+
+		[[nodiscard]] uintptr_t GetNativeHandle() const override
+		{
+			return m_handle != 0 ? rhi_core_texture_native(m_handle) : 0;
+		}
+
+		[[nodiscard]] RhiTexture GetHandle() const
+		{
+			return m_handle;
+		}
+
+	private:
+		RhiTexture m_handle = 0;
+		TextureDesc m_desc;
+		bool m_ownsHandle = false;
+	};
+
+	// -----------------------------------------------------------------------
+	// Render target
+	// -----------------------------------------------------------------------
+
+	class GLRenderTarget final : public RenderTarget
+	{
+	public:
+		GLRenderTarget(const RhiRenderTarget handle, const RenderTargetDesc& desc)
+			: m_handle(handle), m_desc(desc)
+		{
+			TextureDesc colorDesc;
+			colorDesc.width = desc.width;
+			colorDesc.height = desc.height;
+			colorDesc.format = desc.colorFormat;
+			colorDesc.usage = TextureUsage::RenderTarget | TextureUsage::Sampled;
+			colorDesc.debugName = desc.debugName;
+			m_color = std::make_unique<GLTexture>(rhi_core_render_target_color(handle), colorDesc, false);
+
+			const RhiTexture depthHandle = rhi_core_render_target_depth(handle);
+			if (depthHandle != 0)
+			{
+				TextureDesc depthDesc;
+				depthDesc.width = desc.width;
+				depthDesc.height = desc.height;
+				depthDesc.format = desc.depthFormat;
+				depthDesc.usage = TextureUsage::DepthStencil;
+				depthDesc.debugName = desc.debugName;
+				m_depth = std::make_unique<GLTexture>(depthHandle, depthDesc, false);
+			}
+
+			const RhiTexture resolveHandle = rhi_core_render_target_resolve(handle);
+			if (resolveHandle != 0)
+			{
+				TextureDesc resolveDesc = colorDesc;
+				resolveDesc.sampleCount = 1;
+				m_resolve = std::make_unique<GLTexture>(resolveHandle, resolveDesc, false);
+			}
+		}
+
+		~GLRenderTarget() override
+		{
+			// The attachments are owned by the render target: only release the
+			// wrappers, the backend destroys their handles with the target.
+			m_resolve.reset();
+			m_depth.reset();
+			m_color.reset();
+			if (m_handle != 0)
+				rhi_core_destroy_render_target(m_handle);
+		}
+
+		[[nodiscard]] const RenderTargetDesc& GetDesc() const override
+		{
+			return m_desc;
+		}
+
+		Texture& GetColorTexture() override
+		{
+			return *m_color;
+		}
+
+		Texture* GetDepthTexture() override
+		{
+			return m_depth.get();
+		}
+
+		Texture* GetResolveTexture() override
+		{
+			return m_resolve.get();
+		}
+
+		bool Resolve() override
+		{
+			return rhi_core_render_target_resolve_now(m_handle) != 0;
+		}
+
+		[[nodiscard]] uintptr_t GetNativeHandle() const override
+		{
+			return rhi_core_render_target_native(m_handle);
+		}
+
+		[[nodiscard]] uintptr_t GetResolveNativeHandle() const override
+		{
+			return rhi_core_render_target_resolve_native(m_handle);
+		}
+
+	private:
+		RhiRenderTarget m_handle = 0;
+		RenderTargetDesc m_desc;
+		std::unique_ptr<GLTexture> m_color;
+		std::unique_ptr<GLTexture> m_depth;
+		std::unique_ptr<GLTexture> m_resolve;
+	};
+
+	// -----------------------------------------------------------------------
+	// Shader
+	// -----------------------------------------------------------------------
+
+	class GLShader final : public Shader
+	{
+	public:
+		GLShader(const RhiDevice device, const ShaderDesc& desc)
+			: m_stage(desc.stage)
+		{
+			RhiCoreShaderDesc coreDesc{};
+			coreDesc.stage = ToCore<RhiShaderStage>(desc.stage);
+			coreDesc.glslSource = desc.glslSource;
+			coreDesc.spirv = desc.spirv;
+			coreDesc.spirvSize = desc.spirvSize;
+			coreDesc.entryPoint = desc.entryPoint;
+			m_handle = rhi_core_create_shader(device, &coreDesc);
+		}
+
+		~GLShader() override
+		{
+			if (m_handle != 0)
+				rhi_core_destroy_shader(m_handle);
+		}
+
+		[[nodiscard]] ShaderStage GetStage() const override
+		{
+			return m_stage;
+		}
+
+		[[nodiscard]] RhiShader GetHandle() const
+		{
+			return m_handle;
+		}
+
+	private:
+		RhiShader m_handle = 0;
+		ShaderStage m_stage = ShaderStage::Vertex;
+	};
+
+	// -----------------------------------------------------------------------
+	// Pipeline
+	// -----------------------------------------------------------------------
+
+	class GLPipeline final : public Pipeline
+	{
+	public:
+		GLPipeline(const RhiDevice device, const PipelineDesc& desc)
+		{
+			const GLShader* vertexShader = static_cast<const GLShader*>(desc.vertexShader);
+			const GLShader* fragmentShader = static_cast<const GLShader*>(desc.fragmentShader);
+			if (vertexShader == nullptr || fragmentShader == nullptr)
+				return;
+			if (vertexShader->GetHandle() == 0 || fragmentShader->GetHandle() == 0)
+				return;
+
+			std::vector<RhiCoreVertexAttribute> attributes;
+			attributes.reserve(desc.vertexLayout.attributes.size());
+			for (const VertexAttribute& attribute : desc.vertexLayout.attributes)
+			{
+				RhiCoreVertexAttribute coreAttribute{};
+				coreAttribute.location = attribute.location;
+				coreAttribute.format = ToCore<RhiFormat>(attribute.format);
+				coreAttribute.offset = attribute.offset;
+				attributes.push_back(coreAttribute);
+			}
+
+			std::vector<RhiCoreDescriptorBinding> bindings;
+			bindings.reserve(desc.descriptorBindings.size());
+			for (const DescriptorBinding& binding : desc.descriptorBindings)
+			{
+				RhiCoreDescriptorBinding coreBinding{};
+				coreBinding.binding = binding.binding;
+				coreBinding.type = ToCore<RhiDescriptorType>(binding.type);
+				coreBinding.stages = ToCore<uint32_t>(binding.stages);
+				coreBinding.setIndex = 0;
+				bindings.push_back(coreBinding);
+			}
+
+			RhiCorePipelineDesc coreDesc{};
+			coreDesc.vertexShader = vertexShader->GetHandle();
+			coreDesc.fragmentShader = fragmentShader->GetHandle();
+			coreDesc.vertexLayout.stride = desc.vertexLayout.stride;
+			coreDesc.vertexLayout.attributeCount = static_cast<uint32_t>(attributes.size());
+			coreDesc.vertexLayout.attributes = attributes.empty() ? nullptr : attributes.data();
+			coreDesc.topology = ToCore<RhiTopology>(desc.topology);
+			coreDesc.cullMode = ToCore<RhiCullMode>(desc.cullMode);
+			coreDesc.frontFace = ToCore<RhiFrontFace>(desc.frontFace);
+			coreDesc.depthTest = desc.depthTest ? 1 : 0;
+			coreDesc.depthWrite = desc.depthWrite ? 1 : 0;
+			coreDesc.depthCompare = ToCore<RhiCompareOp>(desc.depthCompare);
+			coreDesc.blendMode = ToCore<RhiBlendMode>(desc.blendMode);
+			coreDesc.colorFormat = ToCore<RhiFormat>(desc.colorFormat);
+			coreDesc.depthFormat = ToCore<RhiFormat>(desc.depthFormat);
+			coreDesc.descriptorBindingCount = static_cast<uint32_t>(bindings.size());
+			coreDesc.descriptorBindings = bindings.empty() ? nullptr : bindings.data();
+			coreDesc.sampleCount = 0; // The engine facade does not carry a sample count: 0 means 1.
+
+			m_handle = rhi_core_create_pipeline(device, &coreDesc);
+		}
+
+		~GLPipeline() override
+		{
+			if (m_handle != 0)
+				rhi_core_destroy_pipeline(m_handle);
+		}
+
+		[[nodiscard]] RhiPipeline GetHandle() const
+		{
+			return m_handle;
+		}
+
+	private:
+		RhiPipeline m_handle = 0;
+	};
+
+	// -----------------------------------------------------------------------
+	// Command list
+	// -----------------------------------------------------------------------
+
+	class GLCommandList final : public CommandList
+	{
+	public:
+		explicit GLCommandList(const RhiCommandList handle)
+			: m_handle(handle) { }
+
+		~GLCommandList() override
+		{
+			if (m_handle != 0)
+				rhi_core_destroy_command_list(m_handle);
+		}
+
+		void Begin() override
+		{
+			rhi_core_cmd_begin(m_handle);
+		}
+
+		void End() override
+		{
+			rhi_core_cmd_end(m_handle);
+		}
+
+		void BeginRenderPass(const RenderPassDesc& desc) override
+		{
+			RhiCoreRenderPassDesc coreDesc{};
+			coreDesc.colorTarget = desc.colorTarget != nullptr ? static_cast<GLTexture*>(desc.colorTarget)->GetHandle() : 0;
+			coreDesc.depthTarget = desc.depthTarget != nullptr ? static_cast<GLTexture*>(desc.depthTarget)->GetHandle() : 0;
+			coreDesc.colorLoadOp = ToCore<RhiLoadOp>(desc.colorLoadOp);
+			coreDesc.colorStoreOp = ToCore<RhiStoreOp>(desc.colorStoreOp);
+			coreDesc.depthLoadOp = ToCore<RhiLoadOp>(desc.depthLoadOp);
+			coreDesc.depthStoreOp = ToCore<RhiStoreOp>(desc.depthStoreOp);
+			coreDesc.clear.r = desc.clear.r;
+			coreDesc.clear.g = desc.clear.g;
+			coreDesc.clear.b = desc.clear.b;
+			coreDesc.clear.a = desc.clear.a;
+			coreDesc.clear.depth = desc.clear.depth;
+			coreDesc.clear.stencil = desc.clear.stencil;
+			rhi_core_cmd_begin_pass(m_handle, &coreDesc);
+		}
+
+		void EndRenderPass() override
+		{
+			rhi_core_cmd_end_pass(m_handle);
+		}
+
+		void SetViewport(const Viewport& viewport) override
+		{
+			RhiCoreViewport coreViewport{};
+			coreViewport.x = viewport.x;
+			coreViewport.y = viewport.y;
+			coreViewport.width = viewport.width;
+			coreViewport.height = viewport.height;
+			coreViewport.minDepth = viewport.minDepth;
+			coreViewport.maxDepth = viewport.maxDepth;
+			rhi_core_cmd_set_viewport(m_handle, &coreViewport);
+		}
+
+		void BindPipeline(Pipeline& pipeline) override
+		{
+			rhi_core_cmd_bind_pipeline(m_handle, static_cast<GLPipeline&>(pipeline).GetHandle());
+		}
+
+		void BindVertexBuffer(Buffer& buffer) override
+		{
+			rhi_core_cmd_bind_vertex_buffer(m_handle, static_cast<GLBuffer&>(buffer).GetHandle());
+		}
+
+		void BindIndexBuffer(Buffer& buffer) override
+		{
+			rhi_core_cmd_bind_index_buffer(m_handle, static_cast<GLBuffer&>(buffer).GetHandle());
+		}
+
+		void BindUniformBuffer(const uint32_t slot, Buffer& buffer, const uint64_t offset, const uint64_t size) override
+		{
+			rhi_core_cmd_bind_uniform_buffer(m_handle, slot, static_cast<GLBuffer&>(buffer).GetHandle(), offset, size);
+		}
+
+		void BindTexture(const uint32_t slot, Texture& texture) override
+		{
+			rhi_core_cmd_bind_texture(m_handle, slot, static_cast<GLTexture&>(texture).GetHandle());
+		}
+
+		void Draw(const uint32_t vertexCount, const uint32_t firstVertex) override
+		{
+			rhi_core_cmd_draw(m_handle, vertexCount, firstVertex);
+		}
+
+		void DrawIndexed(const uint32_t indexCount, const uint32_t firstIndex) override
+		{
+			rhi_core_cmd_draw_indexed(m_handle, indexCount, firstIndex);
+		}
+
+		[[nodiscard]] RhiCommandList GetHandle() const
+		{
+			return m_handle;
+		}
+
+	private:
+		RhiCommandList m_handle = 0;
+	};
+
+	// -----------------------------------------------------------------------
+	// Device
+	// -----------------------------------------------------------------------
+
+	class OpenGLDevice final : public Device
+	{
+	public:
+		explicit OpenGLDevice(const RhiDevice device) : m_device(device) { }
+
+		~OpenGLDevice() override
+		{
+			if (m_device != 0)
+				rhi_core_destroy_device(m_device);
+		}
+
+		[[nodiscard]] Backend GetBackend() const override
+		{
+			return ToEngineBackend(rhi_core_backend(m_device));
+		}
+
+		[[nodiscard]] const char* GetDeviceName() const override
+		{
+			const char* name = rhi_core_device_name(m_device);
+			return name != nullptr ? name : "";
+		}
+
+		[[nodiscard]] const char* GetApiVersion() const override
+		{
+			const char* version = rhi_core_api_version(m_device);
+			return version != nullptr ? version : "";
+		}
+
+		[[nodiscard]] int GetMaxTextureSize() const override
+		{
+			return static_cast<int>(rhi_core_max_texture_size(m_device));
+		}
+
+		std::unique_ptr<Buffer> CreateBuffer(const BufferDesc& desc, const void* initialData) override
+		{
+			if (m_device == 0 || desc.size == 0)
+				return nullptr;
+
+			auto buffer = std::make_unique<GLBuffer>(m_device, desc, initialData);
+			if (buffer->GetHandle() == 0)
+				return nullptr;
+			return buffer;
+		}
+
+		void UpdateBuffer(Buffer& buffer, const void* data, const uint64_t size, const uint64_t offset) override
+		{
+			static_cast<GLBuffer&>(buffer).Update(data, size, offset);
+		}
+
+		std::unique_ptr<Texture> CreateTexture(const TextureDesc& desc, const void* initialData) override
+		{
+			if (m_device == 0)
+				return nullptr;
+
+			RhiCoreTextureDesc coreDesc{};
+			coreDesc.width = desc.width;
+			coreDesc.height = desc.height;
+			coreDesc.format = ToCore<RhiFormat>(desc.format);
+			coreDesc.usage = static_cast<uint32_t>(desc.usage);
+			coreDesc.minFilter = ToCore<RhiFilter>(desc.minFilter);
+			coreDesc.magFilter = ToCore<RhiFilter>(desc.magFilter);
+			coreDesc.wrap = ToCore<RhiWrapMode>(desc.wrap);
+			coreDesc.sampleCount = desc.sampleCount;
+			coreDesc.debugName = desc.debugName;
+
+			const RhiTexture handle = rhi_core_create_texture(m_device, &coreDesc, initialData);
+			if (handle == 0)
+				return nullptr;
+			return std::make_unique<GLTexture>(handle, desc, true);
+		}
+
+		std::unique_ptr<RenderTarget> CreateRenderTarget(const RenderTargetDesc& desc) override
+		{
+			if (m_device == 0)
+				return nullptr;
+
+			RhiCoreRenderTargetDesc coreDesc{};
+			coreDesc.width = desc.width;
+			coreDesc.height = desc.height;
+			coreDesc.colorFormat = ToCore<RhiFormat>(desc.colorFormat);
+			coreDesc.depthFormat = ToCore<RhiFormat>(desc.depthFormat);
+			coreDesc.sampleCount = desc.sampleCount;
+			coreDesc.debugName = desc.debugName;
+
+			const RhiRenderTarget handle = rhi_core_create_render_target(m_device, &coreDesc);
+			if (handle == 0)
+				return nullptr;
+			return std::make_unique<GLRenderTarget>(handle, desc);
+		}
+
+		std::unique_ptr<Shader> CreateShader(const ShaderDesc& desc) override
+		{
+			if (m_device == 0)
+				return nullptr;
+
+			auto shader = std::make_unique<GLShader>(m_device, desc);
+			if (shader->GetHandle() == 0)
+				return nullptr;
+			return shader;
+		}
+
+		std::unique_ptr<Pipeline> CreatePipeline(const PipelineDesc& desc) override
+		{
+			if (m_device == 0)
+				return nullptr;
+
+			auto pipeline = std::make_unique<GLPipeline>(m_device, desc);
+			if (pipeline->GetHandle() == 0)
+				return nullptr;
+			return pipeline;
+		}
+
+		std::unique_ptr<CommandList> CreateCommandList() override
+		{
+			if (m_device == 0)
+				return nullptr;
+
+			const RhiCommandList handle = rhi_core_create_command_list(m_device);
+			if (handle == 0)
+				return nullptr;
+			return std::make_unique<GLCommandList>(handle);
+		}
+
+		void Submit(CommandList& commandList) override
+		{
+			rhi_core_submit(m_device, static_cast<GLCommandList&>(commandList).GetHandle());
+		}
+
+		void WaitIdle() override
+		{
+			rhi_core_wait_idle(m_device);
+		}
+
+		bool ReadTexture(Texture& texture, void* outData, const size_t outSize) override
+		{
+			return rhi_core_read_texture(m_device, static_cast<GLTexture&>(texture).GetHandle(), outData, outSize) != 0;
+		}
+
+	private:
+		RhiDevice m_device = 0;
+	};
+}
+
+/**
+ * @brief Create the OpenGL RHI device on top of the bones_rhi core C ABI.
+ */
+std::unique_ptr<Device> CreateOpenGLDevice()
+{
+	const RhiDevice device = rhi_core_gl_create_device(OpenGLProcLoader, nullptr);
+	if (device == 0)
+		return nullptr;
+	return std::make_unique<OpenGLDevice>(device);
+}
+
+} // namespace bones::rhi
+
+
+#else
 
 #include <glad/gl.h>
 
@@ -932,4 +1604,7 @@ std::unique_ptr<Device> CreateOpenGLDevice()
 
 } // namespace bones::rhi
 
-#endif
+
+#endif // BONES_RHI_NIM
+
+#endif // __PS3__

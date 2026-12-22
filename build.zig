@@ -111,6 +111,7 @@ fn createEngineModule(
     qt: bool,
     vulkan: bool,
     nim_audio: bool,
+    nim_rhi: bool,
     game_include: ?[]const u8,
     cpp_sources: []const []const u8,
     c_sources: []const []const u8,
@@ -138,12 +139,14 @@ fn createEngineModule(
         mod.addCMacro("BONES_QT", "1");
     }
     if (vulkan) mod.addCMacro("BONES_VULKAN", "1");
-    if (nim_audio) {
-        // bones_audio ships its C ABI header under bindings/; including the
-        // module root lets engine code use <bones_audio/bindings/audio.h>.
+    if (nim_audio or nim_rhi) {
+        // The bones_* modules ship their C ABI headers under bindings/;
+        // including the module root lets engine code use
+        // <bones_audio/bindings/audio.h> and <bones_rhi/bindings/rhi_core.h>.
         mod.addIncludePath(b.path("modules"));
-        mod.addCMacro("BONES_AUDIO_NIM", "1");
     }
+    if (nim_audio) mod.addCMacro("BONES_AUDIO_NIM", "1");
+    if (nim_rhi) mod.addCMacro("BONES_RHI_NIM", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
         mod.addCMacro("_WIN32", "1");
@@ -203,6 +206,7 @@ pub fn build(b: *std.Build) void {
     // target, so it only links into natively built binaries. Cross-compiled
     // targets keep the legacy C++ audio path until Nim codegen is wired there.
     const nim_audio = b.option(bool, "nim-audio", "Link the bones_audio Nim module (native builds only)") orelse target.query.isNative();
+    const nim_rhi = b.option(bool, "nim-rhi", "Link the bones_rhi Nim module (native builds only)") orelse target.query.isNative();
 
     var cpp_sources: std.ArrayList([]const u8) = .empty;
     var c_sources: std.ArrayList([]const u8) = .empty;
@@ -239,7 +243,7 @@ pub fn build(b: *std.Build) void {
 
     // Compile-only target: validates that every source builds for a platform
     // without requiring that platform's prebuilt libraries to be linkable.
-    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, game_include, cpp_sources.items, c_sources.items);
+    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
     const check = b.addLibrary(.{
         .name = "bones_engine_check",
         .root_module = check_mod,
@@ -248,25 +252,30 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "Compile the engine without linking");
     check_step.dependOn(&check.step);
 
-    const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, game_include, cpp_sources.items, c_sources.items);
+    const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
     const exe = b.addExecutable(.{
         .name = if (editor) "bones_editor" else "bones_runtime",
         .root_module = mod,
     });
 
-    if (nim_audio) {
-        // bones_audio is Nim: generate a static library with the host Nim
-        // compiler and link it into the engine. The library is self-contained
-        // (the vendored dr_mp3 is compiled inside it), so no extra C object
-        // is added here.
-        const nim_script =
+    if (nim_audio or nim_rhi) {
+        // bones_audio and bones_rhi are Nim: compile them together into one
+        // static library (one Nim runtime) and link it into the engine. The
+        // library is self-contained: the vendored dr_mp3 is compiled inside it
+        // and the GL entry points are loaded by the host.
+        const audio_flags = if (nim_audio) "-d:bonesWithAudio -d:bonesAudioDesktop " else "";
+        const rhi_flags = if (nim_rhi) "-d:bonesWithRhi " else "";
+        const nim_script = b.fmt(
             \\set -e
-            \\nim c --app:staticlib --noMain --hints:off --warnings:off -d:release -d:bonesAudioDesktop --nimcache:"$(dirname "$1")/nimcache" --path:modules/bones_audio/src -o:"$1" modules/bones_audio/src/bones_audio.nim
-        ;
+            \\nim c --app:staticlib --noMain --hints:off --warnings:off -d:release {s}{s}--nimcache:"$(dirname "$1")/nimcache" --path:modules/bones_audio/src --path:modules/bones_rhi/src -o:"$1" engine/nim/bones_modules.nim
+        , .{ audio_flags, rhi_flags });
         const nim_cmd = b.addSystemCommand(&.{ "/bin/sh", "-c", nim_script, "sh" });
         nim_cmd.setCwd(b.path("."));
-        const audio_lib = nim_cmd.addOutputFileArg("libbonesaudio.a");
-        exe.root_module.addObjectFile(audio_lib);
+        // Cached Run steps would keep a stale library after a module source
+        // change; Nim's own incremental cache makes the rerun cheap.
+        nim_cmd.has_side_effects = true;
+        const modules_lib = nim_cmd.addOutputFileArg("libbonesmodules.a");
+        exe.root_module.addObjectFile(modules_lib);
         exe.step.dependOn(&nim_cmd.step);
     }
 

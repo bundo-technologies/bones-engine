@@ -122,6 +122,11 @@ Event<>* Engine::s_onWindowFocusEvent = new Event<>();
 std::thread::id Engine::threadId;
 #endif
 
+#if defined(BONES_AUDIO_NIM) || defined(BONES_RHI_NIM)
+// Entry point of the Nim runtime linked from the bones_* modules.
+extern "C" void NimMain();
+#endif
+
 #if defined(EDITOR)
 namespace
 {
@@ -243,6 +248,20 @@ namespace
 
 int Engine::Init(int argc, char* argv[])
 {
+#if defined(BONES_AUDIO_NIM) || defined(BONES_RHI_NIM)
+	// bones_audio and bones_rhi are linked as one Nim static library: its
+	// runtime has to be initialized once before any exported function is
+	// used (globals, type descriptors and the allocator depend on it).
+	{
+		static bool nimRuntimeInitialized = false;
+		if (!nimRuntimeInitialized)
+		{
+			NimMain();
+			nimRuntimeInitialized = true;
+		}
+	}
+#endif
+
 #if defined(_WIN32) || defined(_WIN64)
 	signal(SIGBREAK, Engine::OnCloseSignal);
 #endif

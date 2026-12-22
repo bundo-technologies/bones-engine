@@ -93,12 +93,13 @@ zig build -Deditor=false -Dgame-source=tests/runtime_game
 ### Modules (Nim)
 
 Third-party and in-house modules live in `modules/` as git submodules and are
-written in Nim behind a C ABI. `bones_audio` is linked today: on native builds
-`zig build` compiles it with the system Nim compiler into a self-contained
-static library and defines `BONES_AUDIO_NIM`, so the engine audio uses the
-`ba_*` API instead of the legacy C++ mixer. Cross-compiled targets (Windows,
-PS3) keep the legacy path until Nim codegen is wired for them; pass
-`-Dnim-audio=false` to build natively without the module.
+written in Nim behind a C ABI. `bones_audio` and `bones_rhi` are linked today:
+on native builds `zig build` compiles them together with the system Nim
+compiler into one self-contained static library and defines
+`BONES_AUDIO_NIM`/`BONES_RHI_NIM`, so the engine audio uses the `ba_*` API and
+the OpenGL RHI runs on the `bones_rhi` core. Cross-compiled targets (Windows,
+PS3) keep the legacy C++ paths until Nim cross-codegen is wired for them; pass
+`-Dnim-audio=false` or `-Dnim-rhi=false` to build natively without a module.
 
 The submodule pins resolve through the local sibling checkouts
 (`.git/config` URL overrides) until the module repositories are pushed.
