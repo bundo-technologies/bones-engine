@@ -140,6 +140,15 @@ With `-Dqt=false`:
 SDL_VIDEODRIVER=offscreen ./bones_editor --scene-smoke
 ```
 
+For the Vulkan render path, `--vulkan-smoke` draws the same smoke cube
+offscreen through the Vulkan RHI, reads it back and compares the cube
+luminance with the OpenGL frame:
+
+```sh
+cd zig-out/bin
+xvfb-run -a env QT_QPA_PLATFORM=xcb ./bones_editor --vulkan-smoke
+```
+
 The process exits with a non-zero code when a unit test fails; CI also checks
 the smoke log to confirm the scene was drawn. The temporary project is removed
 when the editor shuts down. CI builds and links the editor and runtime on

@@ -9,6 +9,7 @@
 #if defined(EDITOR)
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #endif
 
@@ -45,6 +46,9 @@
 #include <engine/graphics/graphics.h>
 #include <engine/graphics/renderer/renderer_opengl.h>
 #include <engine/graphics/renderer/renderer_rsx.h>
+#if defined(BONES_VULKAN)
+#include <engine/graphics/renderer/renderer_vulkan_scene.h>
+#endif
 #include <engine/ui/window.h>
 
 // Audio
@@ -130,6 +134,15 @@ extern "C" void NimMain();
 #if defined(EDITOR)
 namespace
 {
+	// Last luminance measured by the OpenGL smoke check, printed for comparison
+	// with the Vulkan one. -1 means the GL check did not run.
+	double s_lastSceneSmokeLuminance = -1.0;
+	// The cube created by SetupSmokeCube, reused by the Vulkan smoke renderer.
+	// Non-owning: the scene keeps it alive during the smoke run.
+	GameObject* s_smokeCube = nullptr;
+	// Non-zero when a smoke test failed and the process must exit with an error.
+	int s_smokeExitCode = 0;
+
 	/**
 	 * @brief Check that the scene camera contains more than its clear colour.
 	 *
@@ -201,6 +214,7 @@ namespace
 				const double averageG = sumG / sampleCount;
 				const double averageB = sumB / sampleCount;
 				const double luminance = 0.2126 * averageR + 0.7152 * averageG + 0.0722 * averageB;
+				s_lastSceneSmokeLuminance = luminance;
 				Debug::Print("-------- Scene smoke cube luminance: " + std::to_string(luminance) + " --------", true);
 				if (luminance < 20.0)
 				{
@@ -248,6 +262,7 @@ namespace
 		}
 
 		const std::shared_ptr<GameObject> smokeCube = CreateGameObjectEditor("Smoke Cube");
+		s_smokeCube = smokeCube.get();
 		const std::shared_ptr<MeshRenderer> smokeRenderer = smokeCube->AddComponent<MeshRenderer>();
 		if (!smokeRenderer)
 		{
@@ -277,6 +292,94 @@ namespace
 
 		Debug::Print("-------- Scene smoke test mesh loaded --------", true);
 		return true;
+	}
+
+	/**
+	 * @brief Draw the smoke scene offscreen with Vulkan and validate its centre.
+	 *
+	 * Uses the same cube, editor camera, sun and ambient light as the OpenGL
+	 * smoke check, through the standard {vulkan} shader blobs.
+	 */
+	bool ValidateVulkanSceneSmoke()
+	{
+#if defined(BONES_VULKAN)
+		if (!s_smokeCube)
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: no smoke cube --------", true);
+			return false;
+		}
+
+		const std::shared_ptr<MeshRenderer> meshRenderer = s_smokeCube->GetComponent<MeshRenderer>();
+		if (!meshRenderer || !meshRenderer->GetMeshData())
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: no smoke mesh --------", true);
+			return false;
+		}
+
+		std::shared_ptr<Camera> camera;
+		for (const std::weak_ptr<Camera>& weakCamera : Graphics::cameras)
+		{
+			const std::shared_ptr<Camera> candidate = weakCamera.lock();
+			if (candidate && candidate->IsEditorCamera() && candidate->IsEnabled())
+			{
+				camera = candidate;
+				break;
+			}
+		}
+		if (!camera)
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: no editor camera --------", true);
+			return false;
+		}
+
+		const int width = camera->GetWidth() > 2 ? camera->GetWidth() : 320;
+		const int height = camera->GetHeight() > 2 ? camera->GetHeight() : 240;
+
+		VulkanSceneRenderer renderer;
+		std::string errorOut;
+		if (!renderer.Initialize(width, height, errorOut))
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: " + errorOut + " --------", true);
+			return false;
+		}
+		if (!renderer.DrawScene(*meshRenderer, *camera, errorOut))
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: " + errorOut + " --------", true);
+			return false;
+		}
+
+		std::vector<unsigned char> pixels;
+		if (!renderer.Readback(pixels, errorOut))
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: " + errorOut + " --------", true);
+			return false;
+		}
+
+		const double luminance = VulkanSceneRenderer::ComputeCenterLuminance(pixels, width, height);
+		Debug::Print("-------- Vulkan smoke cube luminance: " + std::to_string(luminance) + " --------", true);
+		if (s_lastSceneSmokeLuminance >= 0.0)
+		{
+			Debug::Print("-------- Smoke cube luminance GL vs Vulkan: "
+				+ std::to_string(s_lastSceneSmokeLuminance) + " vs " + std::to_string(luminance) + " --------", true);
+		}
+
+		if (luminance < 20.0)
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: the smoke cube is black --------", true);
+			return false;
+		}
+		if (luminance > 254.5)
+		{
+			Debug::PrintError("-------- Vulkan smoke test failed: the smoke cube is blown out --------", true);
+			return false;
+		}
+
+		Debug::Print("-------- Vulkan smoke test mesh drawn --------", true);
+		return true;
+#else
+		Debug::PrintError("-------- Vulkan smoke test needs a Vulkan build --------", true);
+		return false;
+#endif
 	}
 }
 #endif
@@ -453,7 +556,7 @@ int Engine::Init(int argc, char* argv[])
 #endif
 
 #if defined(EDITOR)
-	if (s_engineArgs.sceneSmoke || s_engineArgs.qtDemo)
+	if (s_engineArgs.sceneSmoke || s_engineArgs.vulkanSmoke || s_engineArgs.qtDemo)
 	{
 		s_smokeFrames = 0;
 		s_smokeSceneDrawn = false;
@@ -753,7 +856,7 @@ void Engine::Loop()
 			}
 
 #if defined(EDITOR)
-			if (s_engineArgs.sceneSmoke || s_engineArgs.qtDemo)
+			if (s_engineArgs.sceneSmoke || s_engineArgs.vulkanSmoke || s_engineArgs.qtDemo)
 			{
 				if (!s_smokeSceneDrawn)
 				{
@@ -771,10 +874,31 @@ void Engine::Loop()
 							Graphics::Draw();
 							s_smokeSceneDrawn = true;
 							s_smokeFrames = 0;
-							Debug::Print(s_engineArgs.sceneSmoke
+							Debug::Print(s_engineArgs.sceneSmoke || s_engineArgs.vulkanSmoke
 								? "-------- Scene smoke test scene drawn --------"
 								: "-------- Qt demo scene drawn --------", true);
-							if (s_engineArgs.sceneSmoke && !ValidateSceneSmokeFrame())
+
+							bool sceneValid = true;
+							if (s_engineArgs.sceneSmoke || s_engineArgs.vulkanSmoke)
+							{
+								sceneValid = ValidateSceneSmokeFrame();
+							}
+
+							if (s_engineArgs.vulkanSmoke)
+							{
+								// The Vulkan result is authoritative for --vulkan-smoke;
+								// the GL luminance above is kept for comparison.
+								if (ValidateVulkanSceneSmoke())
+								{
+									Debug::Print("-------- Vulkan smoke test passed --------", true);
+								}
+								else
+								{
+									s_smokeExitCode = 1;
+								}
+								s_isRunning = false;
+							}
+							else if (!sceneValid)
 							{
 								s_isRunning = false;
 							}
@@ -807,6 +931,16 @@ void Engine::Loop()
 		Window::UpdateScreen();
 		Performance::Update();
 	}
+
+#if defined(EDITOR)
+	if (s_smokeExitCode != 0)
+	{
+		// A smoke test can fail after the engine is already running; exit with a
+		// non-zero code so the CI step sees it. Stop first to release resources.
+		Stop();
+		std::exit(s_smokeExitCode);
+	}
+#endif
 }
 
 void Engine::Stop()
@@ -863,7 +997,7 @@ void Engine::Stop()
 	NetworkManager::Stop();
 
 #if defined(EDITOR)
-	if (s_engineArgs.sceneSmoke)
+	if (s_engineArgs.sceneSmoke || s_engineArgs.vulkanSmoke)
 	{
 		std::error_code errorCode;
 		std::filesystem::remove_all(std::filesystem::temp_directory_path() / "bones_scene_smoke", errorCode);
@@ -901,6 +1035,11 @@ void Engine::ParseEngineArguments(int argc, char* argv[])
 		if (param == "--scene-smoke")
 		{
 			s_engineArgs.sceneSmoke = true;
+			continue;
+		}
+		if (param == "--vulkan-smoke")
+		{
+			s_engineArgs.vulkanSmoke = true;
 			continue;
 		}
 		if (param == "--qt-demo")

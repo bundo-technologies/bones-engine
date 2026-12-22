@@ -23,6 +23,7 @@ public:
 	std::string executableLocation;
 	bool runningOnDevKit = false;
 	bool sceneSmoke = false;
+	bool vulkanSmoke = false;
 	bool qtDemo = false;
 	bool unitTests = false;
 };

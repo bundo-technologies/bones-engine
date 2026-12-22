@@ -309,6 +309,7 @@ protected:
 	friend class ShaderRSX;
 	friend class RendererOpengl;
 	friend class RendererRSX;
+	friend class VulkanSceneRenderer;
 	friend class Graphics;
 	friend class SceneManager;
 	friend class Window;
