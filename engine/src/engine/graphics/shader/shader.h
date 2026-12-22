@@ -111,7 +111,13 @@ protected:
 
 	std::string GetShaderCode(ShaderType type, Platform platform) const;
 
+	/**
+	* @brief Get the Vulkan version of a shader stage ({vulkan} section).
+	*/
+	std::string GetShaderCodeVulkan(ShaderType type) const;
+
 	[[nodiscard]] std::string GetShaderCode(const std::string& fullShaderCode, ShaderType type, Platform platform) const;
+	[[nodiscard]] std::string GetShaderCode(const std::string& fullShaderCode, ShaderType type, const std::string& platformTag) const;
 	[[nodiscard]] std::string ReadShader() const;
 
 	/**

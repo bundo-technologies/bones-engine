@@ -82,7 +82,19 @@ std::string Shader::GetShaderCode(ShaderType type, Platform platform) const
 	return GetShaderCode(ReadShader(), type, platform);
 }
 
+std::string Shader::GetShaderCodeVulkan(ShaderType type) const
+{
+	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
+
+	return GetShaderCode(ReadShader(), type, std::string("{vulkan}"));
+}
+
 std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType type, Platform platform) const
+{
+	return GetShaderCode(fullShaderCode, type, std::string(platform == Platform::P_PS3 ? "{ps3}" : "{pc}"));
+}
+
+std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType type, const std::string& platformTag) const
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
@@ -93,10 +105,10 @@ std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType 
 		size_t end = -1;
 	};
 
-	std::map<Platform, TagData> platformStartIndex;
-	platformStartIndex[Platform::P_Windows].tag = "{pc}";
-	platformStartIndex[Platform::P_Linux].tag = "{pc}";
-	platformStartIndex[Platform::P_PS3].tag = "{ps3}";
+	std::map<std::string, TagData> platformStartIndex;
+	platformStartIndex["{pc}"].tag = "{pc}";
+	platformStartIndex["{ps3}"].tag = "{ps3}";
+	platformStartIndex["{vulkan}"].tag = "{vulkan}";
 
 	for (auto& platformTagData : platformStartIndex)
 	{
@@ -107,7 +119,7 @@ std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType 
 		}
 	}
 
-	if (platformStartIndex[platform].start == -1)
+	if (platformStartIndex[platformTag].start == -1)
 	{
 		return "";
 	}
@@ -117,7 +129,7 @@ std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType 
 	shaderStart[ShaderType::Fragment_Shader].tag = "{fragment}";
 	for (auto& shaderTagData : shaderStart)
 	{
-		shaderTagData.second.start = fullShaderCode.find(shaderTagData.second.tag, platformStartIndex[platform].end);
+		shaderTagData.second.start = fullShaderCode.find(shaderTagData.second.tag, platformStartIndex[platformTag].end);
 		if (shaderTagData.second.start != -1)
 		{
 			shaderTagData.second.end += shaderTagData.second.start + shaderTagData.second.tag.size() + 1;
@@ -132,7 +144,7 @@ std::string Shader::GetShaderCode(const std::string& fullShaderCode, ShaderType 
 	size_t endIndex = -1;
 	for (auto& platformIndex : platformStartIndex)
 	{
-		if (platformIndex.second.start > shaderStart[type].start && endIndex > platformIndex.second.start && platformIndex.first != platform)
+		if (platformIndex.second.start > shaderStart[type].start && endIndex > platformIndex.second.start && platformIndex.first != platformTag)
 		{
 			endIndex = platformIndex.second.start;
 		}
