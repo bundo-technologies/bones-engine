@@ -44,10 +44,6 @@ ShaderOpenGL::PointLightVariableIds::PointLightVariableIds(int index, unsigned i
 	position = GetShaderUniformLocation(programId, s_pointlightVariableNames[index].position);
 	light_data = GetShaderUniformLocation(programId, s_pointlightVariableNames[index].light_data);
 
-	// Initialize values
-	SetShaderAttribut(color, Vector3(0, 0, 0));
-	SetShaderAttribut(position, Vector3(0, 0, 0));
-	SetShaderAttribut(light_data, Vector3(1.0f, 0.0f, 0.0f));
 }
 
 ShaderOpenGL::DirectionalLightsVariableIds::DirectionalLightsVariableIds(int index, unsigned int programId)
@@ -56,9 +52,6 @@ ShaderOpenGL::DirectionalLightsVariableIds::DirectionalLightsVariableIds(int ind
 	color = GetShaderUniformLocation(programId, s_directionallightVariableNames[index].color);
 	direction = GetShaderUniformLocation(programId, s_directionallightVariableNames[index].direction);
 
-	// Initialize values
-	SetShaderAttribut(color, Vector3(0, 0, 0));
-	SetShaderAttribut(direction, Vector3(0, 0, 0));
 }
 
 ShaderOpenGL::SpotLightVariableIds::SpotLightVariableIds(int index, unsigned int programId)
@@ -69,11 +62,6 @@ ShaderOpenGL::SpotLightVariableIds::SpotLightVariableIds(int index, unsigned int
 	direction = GetShaderUniformLocation(programId, s_spotlightVariableNames[index].direction);
 	light_data = GetShaderUniformLocation(programId, s_spotlightVariableNames[index].light_data);
 
-	// Initialize values
-	SetShaderAttribut(color, Vector3(0, 0, 0));
-	SetShaderAttribut(position, Vector3(0, 0, 0));
-	SetShaderAttribut(direction, Vector3(0, 0, 0));
-	SetShaderAttribut(light_data, Vector4(0.0f, 0.0f, 0.0f, 0.0f));
 }
 
 ShaderOpenGL::~ShaderOpenGL()
@@ -112,7 +100,7 @@ void ShaderOpenGL::Init()
 	}
 
 	bones::rhi::BufferDesc desc;
-	desc.size = sizeof(LightsIndices);
+	desc.size = sizeof(LightBlock);
 	desc.usage = bones::rhi::BufferUsage::Uniform;
 	uboLightBlock = device->CreateBuffer(desc);
 	if (!uboLightBlock)
@@ -386,7 +374,29 @@ void ShaderOpenGL::SetLightIndices(const LightsIndices& lightsIndices)
 	if (!device)
 		return;
 
-	device->UpdateBuffer(*uboLightBlock, &lightsIndices, sizeof(lightsIndices));
+	if (!m_hasLightBlock)
+		return;
+
+	m_lightBlock.usedLightCounts = glm::ivec4(lightsIndices.usedPointLightCount, lightsIndices.usedSpotLightCount, lightsIndices.usedDirectionalLightCount, 0);
+	for (int i = 0; i < MAX_LIGHT_COUNT; i++)
+	{
+		m_lightBlock.pointLightIndices[i] = glm::ivec4(lightsIndices.pointLightIndices[i].x, lightsIndices.pointLightIndices[i].y, lightsIndices.pointLightIndices[i].z, lightsIndices.pointLightIndices[i].w);
+		m_lightBlock.spotLightIndices[i] = glm::ivec4(lightsIndices.spotLightIndices[i].x, lightsIndices.spotLightIndices[i].y, lightsIndices.spotLightIndices[i].z, lightsIndices.spotLightIndices[i].w);
+		m_lightBlock.directionalLightIndices[i] = glm::ivec4(lightsIndices.directionalLightIndices[i].x, lightsIndices.directionalLightIndices[i].y, lightsIndices.directionalLightIndices[i].z, lightsIndices.directionalLightIndices[i].w);
+	}
+	UploadLightBlock();
+}
+
+void ShaderOpenGL::UploadLightBlock()
+{
+	if (!m_hasLightBlock || !uboLightBlock)
+		return;
+
+	bones::rhi::Device* device = Engine::GetRenderer().GetRhiDevice();
+	if (!device)
+		return;
+
+	device->UpdateBuffer(*uboLightBlock, &m_lightBlock, sizeof(LightBlock));
 }
 
 unsigned int ShaderOpenGL::GetShaderUniformLocation(const char* name)
@@ -595,8 +605,9 @@ void ShaderOpenGL::Link()
 
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	GLuint blockIndex = -1;
-	blockIndex = glGetUniformBlockIndex(m_programId, "LightIndices");
+	blockIndex = glGetUniformBlockIndex(m_programId, "LightBlock");
 
+	m_hasLightBlock = blockIndex != GL_INVALID_INDEX;
 	if (blockIndex == -1)
 	{
 		//Debug::PrintWarning("The shader does not have a LightIndices uniform buffer: " + m_file->GetFileName());
@@ -631,13 +642,6 @@ void ShaderOpenGL::SetPointLightData(const Light& light, const int index)
 	if (index >= MAX_LIGHT_COUNT)
 		return;
 
-	const PointLightVariableIds& ids = m_pointlightVariableIds[index];
-
-	// Check uniforms
-	XASSERT(ids.color != INVALID_SHADER_UNIFORM, "[Shader::SetPointLightData] The shader does not have a point light color uniform");
-	XASSERT(ids.position != INVALID_SHADER_UNIFORM, "[Shader::SetPointLightData] The shader does not have a point light position uniform");
-	XASSERT(ids.light_data != INVALID_SHADER_UNIFORM, "[Shader::SetPointLightData] The shader does not have a point light light_data uniform");
-
 	const Vector4 lightColorV4 = light.color.GetRGBA().ToVector4();
 	const Vector3 lightColor = Vector3(lightColorV4.x, lightColorV4.y, lightColorV4.z);
 	Vector3 pos = Vector3(0);
@@ -647,9 +651,11 @@ void ShaderOpenGL::SetPointLightData(const Light& light, const int index)
 		pos.x = -pos.x;
 	}
 
-	SetShaderAttribut(ids.color, lightColor * light.GetIntensity());
-	SetShaderAttribut(ids.position, pos);
-	SetShaderAttribut(ids.light_data, Vector3(lightConstant, light.GetLinearValue(), light.GetQuadraticValue()));
+	const Vector3 finalColor = lightColor * light.GetIntensity();
+	LightBlock::PointLightData& lightData = m_lightBlock.pointLights[index];
+	lightData.position = glm::vec4(pos.x, pos.y, pos.z, 0.0f);
+	lightData.color = glm::vec4(finalColor.x, finalColor.y, finalColor.z, 0.0f);
+	lightData.lightData = glm::vec4(lightConstant, light.GetLinearValue(), light.GetQuadraticValue(), 0.0f);
 }
 
 /// <summary>
@@ -662,12 +668,6 @@ void ShaderOpenGL::SetDirectionalLightData(const Light& light, const int index)
 	if (index >= MAX_LIGHT_COUNT)
 		return;
 
-	const DirectionalLightsVariableIds& ids = m_directionallightVariableIds[index];
-
-	// Check uniforms
-	XASSERT(ids.color != INVALID_SHADER_UNIFORM, "[Shader::SetDirectionalLightData] The shader does not have a directional light color uniform");
-	XASSERT(ids.direction != INVALID_SHADER_UNIFORM, "[Shader::SetDirectionalLightData] The shader does not have a directional light direction uniform");
-
 	const Vector4 lightColorV4 = light.color.GetRGBA().ToVector4();
 	const Vector3 lightColor = Vector3(lightColorV4.x, lightColorV4.y, lightColorV4.z);
 
@@ -678,8 +678,10 @@ void ShaderOpenGL::SetDirectionalLightData(const Light& light, const int index)
 		dir.x = -dir.x;
 	}
 
-	SetShaderAttribut(ids.color, lightColor * light.GetIntensity());
-	SetShaderAttribut(ids.direction, dir);
+	const Vector3 finalColor = lightColor * light.GetIntensity();
+	LightBlock::DirectionalLightData& lightData = m_lightBlock.directionalLights[index];
+	lightData.direction = glm::vec4(dir.x, dir.y, dir.z, 0.0f);
+	lightData.color = glm::vec4(finalColor.x, finalColor.y, finalColor.z, 0.0f);
 }
 
 void ShaderOpenGL::SetAmbientLightData(const Vector3& color)
@@ -697,14 +699,6 @@ void ShaderOpenGL::SetSpotLightData(const Light& light, const int index)
 	if (index >= MAX_LIGHT_COUNT)
 		return;
 
-	const SpotLightVariableIds& ids = m_spotlightVariableIds[index];
-
-	// Check uniforms
-	XASSERT(ids.color != INVALID_SHADER_UNIFORM, "[Shader::SetSpotLightData] The shader does not have a spot light color uniform");
-	XASSERT(ids.position != INVALID_SHADER_UNIFORM, "[Shader::SetSpotLightData] The shader does not have a spot light position uniform");
-	XASSERT(ids.direction != INVALID_SHADER_UNIFORM, "[Shader::SetSpotLightData] The shader does not have a spot light direction uniform");
-	XASSERT(ids.light_data != INVALID_SHADER_UNIFORM, "[Shader::SetSpotLightData] The shader does not have a spot light light_data uniform");
-
 	const Vector4 lightColorV4 = light.color.GetRGBA().ToVector4();
 	const Vector3 lightColor = Vector3(lightColorV4.x, lightColorV4.y, lightColorV4.z);
 
@@ -720,14 +714,15 @@ void ShaderOpenGL::SetSpotLightData(const Light& light, const int index)
 		dir.x = -dir.x;
 	}
 
-	SetShaderAttribut(ids.color, lightColor * light.GetIntensity());
-	SetShaderAttribut(ids.position, pos);
-	SetShaderAttribut(ids.direction, dir);
-	SetShaderAttribut(ids.light_data,
-		Vector4(light.GetLinearValue(),
-			light.GetQuadraticValue(),
-			glm::cos(glm::radians(light.GetSpotAngle() * (1 - light.GetSpotSmoothness()))),
-			glm::cos(glm::radians(light.GetSpotAngle()))));
+	const Vector3 finalColor = lightColor * light.GetIntensity();
+	LightBlock::SpotLightData& lightData = m_lightBlock.spotLights[index];
+	lightData.position = glm::vec4(pos.x, pos.y, pos.z, 0.0f);
+	lightData.direction = glm::vec4(dir.x, dir.y, dir.z, 0.0f);
+	lightData.color = glm::vec4(finalColor.x, finalColor.y, finalColor.z, 0.0f);
+	lightData.lightData = glm::vec4(light.GetLinearValue(),
+		light.GetQuadraticValue(),
+		glm::cos(glm::radians(light.GetSpotAngle() * (1 - light.GetSpotSmoothness()))),
+		glm::cos(glm::radians(light.GetSpotAngle())));
 }
 
 /// <summary>
@@ -746,26 +741,15 @@ void ShaderOpenGL::UpdateLights()
 	int spotUsed = 0;
 	bool hasLightUniforms = false;
 
-	// Set the first light of each type to a dark light in the shader
-	// Update values only if the shader has lighting uniforms
-	if (directionalLightsids.color != INVALID_SHADER_UNIFORM)
+	// Set the first light of each type to a dark light in the block.
+	// The block is shared with the other shaders: only the shaders that
+	// declare it may fill and upload it.
+	if (m_hasLightBlock)
 	{
 		SetDirectionalLightData(*defaultDarkLight, 0);
-		hasLightUniforms = true;
-	}
-	if (pointLightIds.color != INVALID_SHADER_UNIFORM)
-	{
 		SetPointLightData(*defaultDarkLight, 0);
-		hasLightUniforms = true;
-	}
-	if (spotLightids.color != INVALID_SHADER_UNIFORM)
-	{
 		SetSpotLightData(*defaultDarkLight, 0);
-		hasLightUniforms = true;
-	}
 
-	if (hasLightUniforms)
-	{
 		int offset = 1;
 		const int lightCount = AssetManager::GetLightCount();
 
@@ -775,22 +759,22 @@ void ShaderOpenGL::UpdateLights()
 			const Light& light = *AssetManager::GetLight(lightI);
 			if (light.IsEnabled() && light.GetGameObjectRaw()->IsLocalActive())
 			{
-				if (light.m_type == LightType::Directional && directionalLightsids.color != INVALID_SHADER_UNIFORM)
+				if (light.m_type == LightType::Directional)
 				{
 					SetDirectionalLightData(light, directionalUsed + offset);
 					directionalUsed++;
 				}
-				else if (light.m_type == LightType::Point && pointLightIds.color != INVALID_SHADER_UNIFORM)
+				else if (light.m_type == LightType::Point)
 				{
 					SetPointLightData(light, pointUsed + offset);
 					pointUsed++;
 				}
-				else if (light.m_type == LightType::Spot && spotLightids.color != INVALID_SHADER_UNIFORM)
+				else if (light.m_type == LightType::Spot)
 				{
 					SetSpotLightData(light, spotUsed + offset);
 					spotUsed++;
 				}
-				else if (light.m_type == LightType::Ambient && m_ambientLightLocation != INVALID_SHADER_UNIFORM)
+				else if (light.m_type == LightType::Ambient)
 				{
 					ambientLight += light.color.GetRGBA().ToVector4() * light.m_intensity;
 				}
@@ -798,10 +782,10 @@ void ShaderOpenGL::UpdateLights()
 		}
 	}
 
-	if (m_ambientLightLocation != -1)
-	{
-		SetAmbientLightData(Vector3(ambientLight.x, ambientLight.y, ambientLight.z));
-	}
+	// Ambient light is a member of FrameUniforms now, not a standalone uniform.
+	SetAmbientLightData(Vector3(ambientLight.x, ambientLight.y, ambientLight.z));
+
+	UploadLightBlock();
 }
 
 void ShaderOpenGL::CreateShader(Shader::ShaderType type)

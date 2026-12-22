@@ -53,20 +53,24 @@ layout(std140) uniform FrameUniforms
 	vec3 ambientLight;
 };
 
-struct DirectionalLight 
+#define NR_POINT_LIGHTS 10
+#define NR_SPOT_LIGHTS 10
+#define NR_DIRECTIONAL_LIGHTS 10
+
+struct DirectionalLight
 {
 	vec3 direction;
 	vec3 color;
 };
 
-struct PointLight 
+struct PointLight
 {
 	vec3 position;
 	vec3 color;
 	vec3 light_data; // x = constant, y = linear, z = quadratic
 };
 
-struct SpotLight 
+struct SpotLight
 {
 	vec3 position;
 	vec3 direction;
@@ -75,26 +79,19 @@ struct SpotLight
 	vec4 light_data; // x = linear, y = quadratic, z = cutOff, w = outerCutOff
 };
 
-uniform sampler2D diffuse;
-
-#define NR_POINT_LIGHTS 10 
-uniform PointLight pointLights[NR_POINT_LIGHTS];
-#define NR_SPOT_LIGHTS 10
-uniform SpotLight spotLights[NR_SPOT_LIGHTS];
-#define NR_DIRECTIONAL_LIGHTS 10
-uniform DirectionalLight directionalLights[NR_DIRECTIONAL_LIGHTS];
-
-layout(std140) uniform LightIndices
+layout(std140) uniform LightBlock
 {
-	int usedPointLightCount;
-	int usedSpotLightCount;
-	int usedDirectionalLightCount;
-	int padding0;
+	ivec4 usedLightCounts; // x = point, y = spot, z = directional
+	ivec4 pointLightIndices[NR_POINT_LIGHTS];
+	ivec4 spotLightIndices[NR_SPOT_LIGHTS];
+	ivec4 directionalLightIndices[NR_DIRECTIONAL_LIGHTS];
 
-	ivec4 pointLightsIndices[NR_POINT_LIGHTS];
-	ivec4 spotLightsIndices[NR_SPOT_LIGHTS];
-	ivec4 directionalLightsIndices[NR_DIRECTIONAL_LIGHTS];
-} lightIndices;
+	PointLight pointLights[NR_POINT_LIGHTS];
+	SpotLight spotLights[NR_SPOT_LIGHTS];
+	DirectionalLight directionalLights[NR_DIRECTIONAL_LIGHTS];
+} lightBlock;
+
+uniform sampler2D diffuse;
 
 vec3 CalculateDirectionalLight(DirectionalLight light2, vec3 norm, vec3 fragPos) 
 {
@@ -146,17 +143,17 @@ void main()
 
 	//Result
 	vec3 result = vec3(0,0,0); //Set face result
-	for (int i = 0; i < lightIndices.usedPointLightCount; i++)
+	for (int i = 0; i < lightBlock.usedLightCounts.x; i++)
 	{
-		result += CalculatePointLight(pointLights[lightIndices.pointLightsIndices[i].x], norm, v_FragPos);
-	}	
-	for (int i = 0; i < lightIndices.usedSpotLightCount; i++)
-	{
-		result += CalculateSpotLight(spotLights[lightIndices.spotLightsIndices[i].x], norm, v_FragPos);
+		result += CalculatePointLight(lightBlock.pointLights[lightBlock.pointLightIndices[i].x], norm, v_FragPos);
 	}
-	for (int i = 0; i < lightIndices.usedDirectionalLightCount; i++)
+	for (int i = 0; i < lightBlock.usedLightCounts.y; i++)
 	{
-		result += CalculateDirectionalLight(directionalLights[lightIndices.directionalLightsIndices[i].x], norm, v_FragPos);
+		result += CalculateSpotLight(lightBlock.spotLights[lightBlock.spotLightIndices[i].x], norm, v_FragPos);
+	}
+	for (int i = 0; i < lightBlock.usedLightCounts.z; i++)
+	{
+		result += CalculateDirectionalLight(lightBlock.directionalLights[lightBlock.directionalLightIndices[i].x], norm, v_FragPos);
 	}
 	result += textureFrag.xyz * ambientLight;
 

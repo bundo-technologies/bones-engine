@@ -179,6 +179,41 @@ namespace
 
 			if (maxDifference >= 24)
 			{
+				// A black cube also differs from the clear colour: check that the
+				// centre of the frame is lit and not blown out.
+				double sumR = 0.0;
+				double sumG = 0.0;
+				double sumB = 0.0;
+				int sampleCount = 0;
+				for (int y = height * 45 / 100; y < height * 55 / 100; y += 2)
+				{
+					for (int x = width * 45 / 100; x < width * 55 / 100; x += 2)
+					{
+						const size_t sample = (static_cast<size_t>(y) * width + x) * 3;
+						sumR += pixels[sample + 0];
+						sumG += pixels[sample + 1];
+						sumB += pixels[sample + 2];
+						sampleCount++;
+					}
+				}
+
+				const double averageR = sumR / sampleCount;
+				const double averageG = sumG / sampleCount;
+				const double averageB = sumB / sampleCount;
+				const double luminance = 0.2126 * averageR + 0.7152 * averageG + 0.0722 * averageB;
+				Debug::Print("-------- Scene smoke cube luminance: " + std::to_string(luminance) + " --------", true);
+				if (luminance < 20.0)
+				{
+					Debug::PrintError("-------- Scene smoke test failed: the smoke cube is black --------", true);
+					return false;
+				}
+				// The smoke cube is a bright white mesh on purpose: only reject a
+				// completely saturated frame, not a legitimately lit one.
+				if (luminance > 254.5)
+				{
+					Debug::PrintError("-------- Scene smoke test failed: the smoke cube is blown out --------", true);
+					return false;
+				}
 				Debug::Print("-------- Scene smoke test mesh drawn --------", true);
 				return true;
 			}

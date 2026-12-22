@@ -12,6 +12,7 @@
 
 #include <engine/graphics/shader/shader.h>
 #include <engine/graphics/shader/frame_uniforms.h>
+#include <engine/graphics/shader/light_block.h>
 
 namespace bones::rhi
 {
@@ -224,6 +225,10 @@ protected:
 
 	// Values of the FrameUniforms block, uploaded before each draw.
 	FrameUniforms m_frameUniforms;
+	// Values of the LightBlock, uploaded when the lights change.
+	LightBlock m_lightBlock;
+	bool m_hasLightBlock = false;
+	void UploadLightBlock();
 };
 
 #endif
