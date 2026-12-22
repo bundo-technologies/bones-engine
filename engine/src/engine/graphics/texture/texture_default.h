@@ -37,6 +37,14 @@ public:
 		return m_texture ? static_cast<unsigned int>(m_texture->GetNativeHandle()) : 0;
 	}
 
+	/**
+	* @brief [Internal] RHI texture backing this texture, may be null
+	*/
+	[[nodiscard]] bones::rhi::Texture* GetRhiTexture() const
+	{
+		return m_texture.get();
+	}
+
 protected:
 	void OnLoadFileReferenceFinished() override;
 

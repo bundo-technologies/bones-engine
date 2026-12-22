@@ -14,6 +14,7 @@
 #include <engine/api.h>
 
 #include <array>
+#include <map>
 #include <memory>
 
 #include "renderer.h"
@@ -79,6 +80,14 @@ public:
 
 	void Setlights(const LightsIndices& lightsIndices) override;
 
+#if defined(BONES_RHI_NIM)
+	void BeginRenderTarget(bones::rhi::RenderTarget& target) override;
+	void EndRenderTarget() override;
+	void DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Texture& texture, const RenderingSettings& settings, uint32_t gpuIndexCount);
+	void DrawLineRhi(const Vector3& a, const Vector3& b, const Color& color, RenderingSettings& settings);
+	[[nodiscard]] bones::rhi::Pipeline* GetOrCreatePipeline(const bones::rhi::VertexLayout& layout, const RenderingSettings& settings, bones::rhi::Topology topology);
+#endif
+
 private:
 	void ApplyTextureFilters(const Texture& texture);
 	void EnsureLineResources();
@@ -120,6 +129,16 @@ private:
 	int m_lineViewProjLocation = -1;
 	int m_lineColorLocation = -1;
 	RendererCapabilities m_capabilities;
+
+#if defined(BONES_RHI_NIM)
+	std::unique_ptr<bones::rhi::CommandList> m_commandList;
+	std::map<std::array<uint32_t, 32>, std::unique_ptr<bones::rhi::Pipeline>> m_pipelineCache;
+	std::unique_ptr<bones::rhi::Shader> m_dummyVertexShader;
+	std::unique_ptr<bones::rhi::Shader> m_dummyFragmentShader;
+	std::unique_ptr<bones::rhi::Buffer> m_lineVertexBuffer;
+	bool m_commandListBegun = false;
+	bool m_passActive = false;
+#endif
 	// int GetDrawModeEnum(DrawMode drawMode);
 };
 #endif

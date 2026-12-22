@@ -33,6 +33,7 @@ struct LightsIndices;
 namespace bones::rhi
 {
 	class Device;
+	class RenderTarget;
 }
 
 /**
@@ -150,6 +151,19 @@ public:
 
 	virtual void NewFrame() = 0;
 	virtual void EndFrame() = 0;
+
+	/**
+	* @brief Begin rendering into a camera render target.
+	*
+	* The RHI-backed renderers open a render pass on the target's colour and
+	* depth textures; the legacy renderer binds the framebuffer directly.
+	*/
+	virtual void BeginRenderTarget(bones::rhi::RenderTarget& target) { (void)target; }
+
+	/**
+	* @brief End the render pass opened by BeginRenderTarget.
+	*/
+	virtual void EndRenderTarget() {}
 	virtual void SetClearColor(const Color& color) = 0;
 	virtual void Clear(ClearMode mode) = 0;
 

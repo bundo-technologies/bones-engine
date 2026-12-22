@@ -99,6 +99,35 @@ void RendererOpengl::Setup()
 	{
 		Debug::PrintError("[Renderer] Failed to create the OpenGL RHI device", true);
 	}
+#if defined(BONES_RHI_NIM)
+	else
+	{
+		m_commandList = m_rhiDevice->CreateCommandList();
+		if (!m_commandList)
+			Debug::PrintError("[Renderer] Failed to create the RHI command list", true);
+
+		// The command-list pipelines only carry the vertex layout and the fixed
+		// state; the engine material program stays active for the shader. A
+		// trivial program is enough for those pipelines.
+		bones::rhi::ShaderDesc dummyVertexDesc;
+		dummyVertexDesc.stage = bones::rhi::ShaderStage::Vertex;
+		dummyVertexDesc.glslSource = "#version 330 core\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+		m_dummyVertexShader = m_rhiDevice->CreateShader(dummyVertexDesc);
+		bones::rhi::ShaderDesc dummyFragmentDesc;
+		dummyFragmentDesc.stage = bones::rhi::ShaderStage::Fragment;
+		dummyFragmentDesc.glslSource = "#version 330 core\nout vec4 o_color;\nvoid main() { o_color = vec4(1.0); }\n";
+		m_dummyFragmentShader = m_rhiDevice->CreateShader(dummyFragmentDesc);
+		if (!m_dummyVertexShader || !m_dummyFragmentShader)
+			Debug::PrintError("[Renderer] Failed to create the RHI placeholder shaders", true);
+
+		bones::rhi::BufferDesc lineBufferDesc;
+		lineBufferDesc.size = 6 * sizeof(float);
+		lineBufferDesc.usage = bones::rhi::BufferUsage::Vertex;
+		m_lineVertexBuffer = m_rhiDevice->CreateBuffer(lineBufferDesc);
+		if (!m_lineVertexBuffer)
+			Debug::PrintError("[Renderer] Failed to create the RHI line vertex buffer", true);
+	}
+#endif
 
 	// Query the device once.
 	m_capabilities.api = GraphicsApi::OpenGL;
@@ -168,6 +197,15 @@ void RendererOpengl::Setup()
 
 void RendererOpengl::Stop()
 {
+#if defined(BONES_RHI_NIM)
+	m_passActive = false;
+	m_commandListBegun = false;
+	m_pipelineCache.clear();
+	m_dummyVertexShader.reset();
+	m_dummyFragmentShader.reset();
+	m_lineVertexBuffer.reset();
+	m_commandList.reset();
+#endif
 	ReleaseLineResources();
 	m_rhiDevice.reset();
 }
@@ -312,6 +350,14 @@ void RendererOpengl::EndFrame()
 
 	SCOPED_PROFILER("RendererOpengl::EndFrame", scopeBenchmark);
 
+#if defined(BONES_RHI_NIM)
+	if (m_commandListBegun && m_commandList)
+	{
+		m_commandList->End();
+		m_commandListBegun = false;
+	}
+#endif
+
 	usedTexture = 0;
 }
 
@@ -321,6 +367,39 @@ void RendererOpengl::SetViewport(int x, int y, int width, int height)
 
 	glViewport(x, y, width, height);
 }
+
+#if defined(BONES_RHI_NIM)
+void RendererOpengl::BeginRenderTarget(bones::rhi::RenderTarget& target)
+{
+	if (!m_commandList)
+		return;
+
+	if (!m_commandListBegun)
+	{
+		m_commandList->Begin();
+		m_commandListBegun = true;
+	}
+
+	// The engine clears the target itself (sky colour + depth) right after
+	// binding it, so the pass only loads the existing contents.
+	bones::rhi::RenderPassDesc desc;
+	desc.colorTarget = &target.GetColorTexture();
+	desc.depthTarget = target.GetDepthTexture();
+	desc.colorLoadOp = bones::rhi::LoadOp::Load;
+	desc.depthLoadOp = bones::rhi::LoadOp::Load;
+	m_commandList->BeginRenderPass(desc);
+	m_passActive = true;
+}
+
+void RendererOpengl::EndRenderTarget()
+{
+	if (!m_passActive || !m_commandList)
+		return;
+
+	m_commandList->EndRenderPass();
+	m_passActive = false;
+}
+#endif
 
 void RendererOpengl::SetClearColor(const Color& color)
 {
@@ -661,6 +740,12 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 	}
 #endif
 
+	// Draw. GL_QUADS does not exist in a core profile, so indexed quad
+	// submeshes are uploaded as two triangles per quad (see UploadMeshData).
+	const uint32_t gpuIndexCount = GetGpuIndexCount(subMesh);
+#if defined(BONES_RHI_NIM)
+	DrawSubMeshRhi(subMesh, texture, settings, gpuIndexCount);
+#else
 	//Bind all the data
 	if (lastUsedVAO != subMesh.VAO)
 	{
@@ -682,9 +767,6 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		glScalef(material.GetTiling().x, material.GetTiling().y, 1.0f);
 	}
 
-	// Draw. GL_QUADS does not exist in a core profile, so indexed quad
-	// submeshes are uploaded as two triangles per quad (see UploadMeshData).
-	const uint32_t gpuIndexCount = GetGpuIndexCount(subMesh);
 	if (subMesh.m_index_count == 0)
 	{
 		// Without indices there is nothing to expand; a single quad can still
@@ -697,6 +779,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		// UploadMeshData widens 16-bit CPU indices to the RHI's 32-bit format.
 		glDrawElements(GL_TRIANGLES, gpuIndexCount, GL_UNSIGNED_INT, 0);
 	}
+#endif
 
 #if defined(EDITOR)
 	if (Graphics::usedCamera->IsEditor())
@@ -717,11 +800,173 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 	m_forceApplyState = false;
 }
 
+#if defined(BONES_RHI_NIM)
+bones::rhi::Pipeline* RendererOpengl::GetOrCreatePipeline(const bones::rhi::VertexLayout& layout, const RenderingSettings& settings, const bones::rhi::Topology topology)
+{
+	const bool blend = settings.renderingMode == MaterialRenderingMode::Transparent;
+	const bool depthWrite = !(settings.renderingMode == MaterialRenderingMode::Transparent || settings.max_depth);
+
+	std::array<uint32_t, 32> key{};
+	key[0] = static_cast<uint32_t>(topology);
+	key[1] = static_cast<uint32_t>(bones::rhi::CullMode::Back);
+	key[2] = static_cast<uint32_t>(settings.invertFaces ? bones::rhi::FrontFace::Clockwise : bones::rhi::FrontFace::CounterClockwise);
+	key[3] = settings.useDepth ? 1 : 0;
+	key[4] = depthWrite ? 1 : 0;
+	key[5] = blend ? 1 : 0;
+	key[6] = layout.stride;
+	key[7] = static_cast<uint32_t>(layout.attributes.size());
+	for (size_t i = 0; i < layout.attributes.size() && i < 8; i++)
+	{
+		key[8 + i * 3 + 0] = layout.attributes[i].location;
+		key[8 + i * 3 + 1] = static_cast<uint32_t>(layout.attributes[i].format);
+		key[8 + i * 3 + 2] = layout.attributes[i].offset;
+	}
+
+	const auto existing = m_pipelineCache.find(key);
+	if (existing != m_pipelineCache.end())
+		return existing->second.get();
+
+	if (!m_rhiDevice || !m_dummyVertexShader || !m_dummyFragmentShader)
+		return nullptr;
+
+	bones::rhi::PipelineDesc desc;
+	desc.vertexShader = m_dummyVertexShader.get();
+	desc.fragmentShader = m_dummyFragmentShader.get();
+	desc.vertexLayout = layout;
+	desc.topology = topology;
+	desc.cullMode = bones::rhi::CullMode::Back;
+	desc.frontFace = settings.invertFaces ? bones::rhi::FrontFace::Clockwise : bones::rhi::FrontFace::CounterClockwise;
+	desc.depthTest = settings.useDepth;
+	desc.depthWrite = depthWrite;
+	desc.depthCompare = bones::rhi::CompareOp::Less;
+	desc.blendMode = blend ? bones::rhi::BlendMode::AlphaBlend : bones::rhi::BlendMode::Opaque;
+	desc.colorFormat = bones::rhi::Format::R8G8B8A8_UNorm;
+	desc.depthFormat = bones::rhi::Format::D24_UNorm_S8_UInt;
+
+	std::unique_ptr<bones::rhi::Pipeline> pipeline = m_rhiDevice->CreatePipeline(desc);
+	if (!pipeline)
+	{
+		Debug::PrintError("[Renderer] Failed to create the RHI pipeline", true);
+		return nullptr;
+	}
+
+	auto& slot = m_pipelineCache[key];
+	slot = std::move(pipeline);
+	return slot.get();
+}
+
+void RendererOpengl::DrawLineRhi(const Vector3& a, const Vector3& b, const Color& color, RenderingSettings& settings)
+{
+	if (!m_passActive || !m_commandList || !m_rhiDevice || !Graphics::usedCamera)
+		return;
+
+	EnsureLineResources();
+	if (m_lineProgram == 0 || !m_lineVertexBuffer)
+		return;
+
+	const float vertices[6] = { a.x, a.y, a.z, b.x, b.y, b.z };
+	m_rhiDevice->UpdateBuffer(*m_lineVertexBuffer, vertices, sizeof(vertices));
+
+	RenderingSettings lineSettings = settings;
+	lineSettings.renderingMode = MaterialRenderingMode::Transparent;
+	lineSettings.useLighting = false;
+	lineSettings.useTexture = false;
+
+	bones::rhi::VertexLayout layout;
+	layout.stride = 3 * sizeof(float);
+	layout.attributes.push_back({ 0, bones::rhi::Format::R32G32B32_Float, 0 });
+
+	bones::rhi::Pipeline* pipeline = GetOrCreatePipeline(layout, lineSettings, bones::rhi::Topology::LineList);
+	if (!pipeline)
+		return;
+
+	const RenderingSettings previousSettings = lastSettings;
+	glDepthRange(0, 1);
+
+	m_commandList->BindPipeline(*pipeline);
+	m_commandList->BindVertexBuffer(*m_lineVertexBuffer);
+
+	// The line program is engine-owned: bind it after the pipeline, which
+	// only provided the geometry layout and the fixed state.
+	glUseProgram(m_lineProgram);
+	const glm::mat4& viewProjection = Graphics::usedCamera->m_viewProjectionMatrix;
+	glUniformMatrix4fv(m_lineViewProjLocation, 1, GL_FALSE, &viewProjection[0][0]);
+
+	const RGBA& vec4Color = color.GetRGBA();
+	const float colorValue[4] = { vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a };
+	glUniform4fv(m_lineColorLocation, 1, colorValue);
+
+	m_commandList->Draw(2);
+
+	glDepthRange(previousSettings.max_depth ? 0.9999f : 0.0f, 1.0f);
+	lastSettings = previousSettings;
+
+	// The line program is bound now: make the next material re-bind its own.
+	Graphics::s_currentShader = nullptr;
+	Graphics::s_currentMaterial = nullptr;
+}
+
+void RendererOpengl::DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Texture& texture, const RenderingSettings& settings, const uint32_t gpuIndexCount)
+{
+	if (!m_passActive || !m_commandList || !m_rhiDevice)
+		return;
+
+	// A single quad without indices cannot be expressed with the core topology
+	// enum (it has no triangle fan): keep the legacy draw for that case.
+	if (subMesh.m_index_count == 0 && subMesh.m_isQuad && subMesh.m_vertice_count == 4)
+	{
+		glDrawArrays(GL_TRIANGLE_FAN, 0, subMesh.m_vertice_count);
+		return;
+	}
+
+	GLint engineProgram = 0;
+	glGetIntegerv(GL_CURRENT_PROGRAM, &engineProgram);
+
+	const VertexDescriptor& descriptor = subMesh.m_vertexDescriptor;
+	bones::rhi::VertexLayout layout;
+	layout.stride = descriptor.GetVertexSize();
+	if (descriptor.GetUvIndex() != uint32_t(-1))
+		layout.attributes.push_back({ 0, bones::rhi::Format::R32G32_Float, descriptor.GetUvOffset() });
+	if (descriptor.GetNormalIndex() != uint32_t(-1))
+		layout.attributes.push_back({ 1, bones::rhi::Format::R32G32B32_Float, descriptor.GetNormalOffset() });
+	if (descriptor.GetPositionIndex() != uint32_t(-1))
+		layout.attributes.push_back({ 2, bones::rhi::Format::R32G32B32_Float, descriptor.GetPositionOffset() });
+	if (descriptor.GetColorIndex() != uint32_t(-1))
+		layout.attributes.push_back({ 3, bones::rhi::Format::R32G32B32A32_Float, descriptor.GetColorOffset() });
+
+	bones::rhi::Pipeline* pipeline = GetOrCreatePipeline(layout, settings, bones::rhi::Topology::TriangleList);
+	if (!pipeline)
+		return;
+
+	m_commandList->BindPipeline(*pipeline);
+	if (subMesh.m_vertexBuffer)
+		m_commandList->BindVertexBuffer(*subMesh.m_vertexBuffer);
+	if (subMesh.m_index_count > 0 && subMesh.m_indexBuffer)
+		m_commandList->BindIndexBuffer(*subMesh.m_indexBuffer);
+
+	const TextureDefault& engineTexture = dynamic_cast<const TextureDefault&>(texture);
+	if (bones::rhi::Texture* rhiTexture = engineTexture.GetRhiTexture())
+		m_commandList->BindTexture(0, *rhiTexture);
+
+	// The pipeline carries the layout and the fixed state; the engine material
+	// program stays responsible for the shader and its uniforms.
+	glUseProgram(static_cast<GLuint>(engineProgram));
+
+	if (subMesh.m_index_count == 0)
+		m_commandList->Draw(subMesh.m_vertice_count);
+	else
+		m_commandList->DrawIndexed(gpuIndexCount);
+}
+#endif
+
 // TODO : Improve this function, it's not optimized and not using shaders
 void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& color, RenderingSettings& settings)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+#if defined(BONES_RHI_NIM)
+	DrawLineRhi(a, b, color, settings);
+#else
 	if constexpr (!s_UseOpenGLFixedFunctions)
 	{
 		if (!Graphics::usedCamera)
@@ -841,6 +1086,7 @@ void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& c
 	lastUsedColor2 = 0xFFFFFFFF;
 	glDrawArrays(GL_LINES, 0, 2);
 	glColor4f(1, 1, 1, 1);
+#endif
 }
 
 unsigned int RendererOpengl::CreateNewTexture()

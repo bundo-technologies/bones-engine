@@ -399,8 +399,13 @@ void Camera::BindFrameBuffer()
 
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	UpdateFrameBuffer();
+#if defined(BONES_RHI_NIM)
+	if (m_renderTarget)
+		Engine::GetRenderer().BeginRenderTarget(*m_renderTarget);
+#else
 	if (m_renderTarget)
 		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(m_renderTarget->GetNativeHandle()));
+#endif
 #endif
 
 	Engine::GetRenderer().SetViewport(0, 0, m_width, m_height);
@@ -511,6 +516,11 @@ void Camera::CopyMultiSampledFrameBuffer()
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	if (!m_renderTarget)
 		return;
+
+#if defined(BONES_RHI_NIM)
+	// Close the render pass before the resolve blit.
+	Engine::GetRenderer().EndRenderTarget();
+#endif
 
 	if (m_useMultisampling)
 		m_renderTarget->Resolve();
