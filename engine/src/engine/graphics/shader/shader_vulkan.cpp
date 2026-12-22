@@ -9,6 +9,7 @@
 #include "shader_vulkan_data.h"
 
 #include <engine/debug/debug.h>
+#include <engine/file_system/file.h>
 
 namespace
 {

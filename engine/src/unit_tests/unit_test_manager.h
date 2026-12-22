@@ -233,6 +233,7 @@ MAKE_TEST(RendererResources);
 #if defined(BONES_VULKAN)
 MAKE_TEST(RendererContractVulkan);
 MAKE_TEST(RendererContractResourcesVulkan);
+MAKE_TEST(RendererSceneVulkan);
 #endif
 
 #pragma endregion

@@ -154,6 +154,9 @@ bool UnitTestManager::StartAllTests()
 
 		RendererContractResourcesVulkanTest rendererContractResourcesVulkanTest = RendererContractResourcesVulkanTest("Renderer Contract Resources (Vulkan)");
 		TryTest(rendererContractResourcesVulkanTest);
+
+		RendererSceneVulkanTest rendererSceneVulkanTest = RendererSceneVulkanTest("Renderer Scene (Vulkan)");
+		TryTest(rendererSceneVulkanTest);
 #endif
 	}
 
