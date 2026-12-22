@@ -102,6 +102,118 @@ fn addSystemLibstdcppFlags(b: *std.Build, cpp_flags: *std.ArrayList([]const u8))
     }
 }
 
+const NimCrossSources = struct {
+    c_files: []const []const u8,
+    include_paths: []const std.Build.LazyPath,
+    with_audio: bool,
+};
+
+/// The Nim installation's lib directory contains nimbase.h, which every
+/// generated C file includes.
+fn getNimLibPath(b: *std.Build) []const u8 {
+    const output = b.run(&.{ "nim", "dump", "--dump.format:json", "engine/nim/bones_modules.nim" });
+    const parsed = std.json.parseFromSlice(std.json.Value, b.allocator, output, .{}) catch
+        @panic("failed to parse the Nim configuration dump");
+    const libpath = parsed.value.object.get("libpath") orelse
+        @panic("the Nim configuration dump has no libpath");
+    return b.dupe(libpath.string);
+}
+
+/// Generate the C code of the Nim modules for a cross-compiled Windows target
+/// at configure time and return the generated C files. Nim writes one C file
+/// per module into the nimcache; Zig compiles and links them with the rest of
+/// the engine, so the target does not need a Nim toolchain of its own.
+fn generateNimCrossSources(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    nim_audio: bool,
+    nim_rhi: bool,
+) NimCrossSources {
+    const target_name = b.fmt("{s}-{s}", .{ @tagName(target.result.cpu.arch), @tagName(target.result.os.tag) });
+    const nimcache_rel = b.fmt(".zig-cache/nim-cross/{s}", .{target_name});
+    const nimcache_abs = b.pathResolve(&.{nimcache_rel});
+
+    // The generated files are inputs of the configure step, but the module
+    // sources are not tracked by the build graph; always re-run the configure
+    // step so a changed module cannot keep stale C.
+    b.graph.poisonCache();
+
+    // Regenerate from scratch so C files of removed modules cannot linger.
+    std.Io.Dir.cwd().deleteTree(b.graph.io, nimcache_abs) catch {};
+    std.Io.Dir.cwd().createDirPath(b.graph.io, nimcache_abs) catch
+        @panic("failed to create the Nim cross-compilation output directory");
+
+    // --compileOnly stops after the C codegen (Nim 2.4 does not invoke the C
+    // compiler), so the host Nim only has to know the target, not its toolchain.
+    var nim_args: std.ArrayList([]const u8) = .empty;
+    nim_args.appendSlice(b.allocator, &.{
+        "nim",                            "c",
+        "--compileOnly",                  "--noMain",
+        "--app:staticlib",                "--os:windows",
+        "--cpu:amd64",                    "--cc:gcc",
+        "-d:release",                     "--hints:off",
+        "--warnings:off",                 b.fmt("--nimcache:{s}", .{nimcache_abs}),
+        "--path:modules/bones_audio/src", "--path:modules/bones_rhi/src",
+    }) catch @panic("OOM");
+    if (nim_audio) {
+        nim_args.appendSlice(b.allocator, &.{ "-d:bonesWithAudio", "-d:bonesAudioDesktop" }) catch @panic("OOM");
+    }
+    if (nim_rhi) {
+        nim_args.append(b.allocator, "-d:bonesWithRhi") catch @panic("OOM");
+    }
+    nim_args.append(b.allocator, "engine/nim/bones_modules.nim") catch @panic("OOM");
+    _ = b.run(nim_args.items);
+
+    var c_files: std.ArrayList([]const u8) = .empty;
+    {
+        var dir = std.Io.Dir.cwd().openDir(b.graph.io, nimcache_abs, .{ .iterate = true }) catch
+            @panic("failed to open the Nim cross-compilation output directory");
+        defer dir.close(b.graph.io);
+        var walker = dir.walk(b.allocator) catch
+            @panic("failed to walk the Nim cross-compilation output directory");
+        defer walker.deinit();
+        while (true) {
+            const entry = walker.next(b.graph.io) catch
+                @panic("failed to walk the Nim cross-compilation output directory") orelse break;
+            if (entry.kind != .file) continue;
+            if (!std.mem.eql(u8, std.fs.path.extension(entry.path), ".c")) continue;
+            c_files.append(b.allocator, b.fmt("{s}/{s}", .{ nimcache_rel, entry.path })) catch @panic("OOM");
+        }
+    }
+    if (c_files.items.len == 0) {
+        @panic("the Nim cross-compilation did not generate any C file");
+    }
+
+    const include_paths = b.allocator.alloc(std.Build.LazyPath, 3) catch @panic("OOM");
+    include_paths[0] = .{ .cwd_relative = getNimLibPath(b) };
+    include_paths[1] = b.path("engine/nim/cross_headers");
+    include_paths[2] = b.path("modules/bones_audio/tools/spu_bench/common");
+
+    return .{
+        .c_files = c_files.items,
+        .include_paths = include_paths,
+        .with_audio = nim_audio,
+    };
+}
+
+fn addNimCrossSources(mod: *std.Build.Module, sources: NimCrossSources) void {
+    for (sources.include_paths) |include_path| {
+        mod.addIncludePath(include_path);
+    }
+    mod.addCSourceFiles(.{
+        .files = sources.c_files,
+        .flags = &.{ "-std=c11", "-fno-strict-aliasing", "-mno-ms-bitfields", "-Wno-everything" },
+    });
+    if (sources.with_audio) {
+        // The {.compile.} pragma of audio_mp3.nim is handled by Nim's own C
+        // driver, which is not used here; compile the vendored decoder directly.
+        mod.addCSourceFiles(.{
+            .files = &.{"modules/bones_audio/tools/spu_bench/common/dr_mp3.c"},
+            .flags = &.{ "-std=c11", "-fno-strict-aliasing", "-Wno-everything" },
+        });
+    }
+}
+
 fn createEngineModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -202,11 +314,21 @@ pub fn build(b: *std.Build) void {
     }
 
     const vulkan = b.option(bool, "vulkan", "Build the Vulkan RHI backend (requires the Vulkan loader and headers)") orelse (target.result.os.tag == .linux);
-    // The bones_audio Nim module is compiled by the host Nim/gcc for the host
-    // target, so it only links into natively built binaries. Cross-compiled
-    // targets keep the legacy C++ audio path until Nim codegen is wired there.
-    const nim_audio = b.option(bool, "nim-audio", "Link the bones_audio Nim module (native builds only)") orelse target.query.isNative();
-    const nim_rhi = b.option(bool, "nim-rhi", "Link the bones_rhi Nim module (native builds only)") orelse target.query.isNative();
+    // Native builds compile the Nim modules with the host Nim into a static
+    // library. Windows cross builds generate the C with the host Nim and let
+    // Zig compile it, when Nim is available (see generateNimCrossSources).
+    const is_native_target = target.query.isNative();
+    const nim_cross_supported = target.result.os.tag == .windows and target.result.cpu.arch == .x86_64;
+    const nim_available = if (!is_native_target and nim_cross_supported)
+        b.findProgram(.{ .names = &.{"nim"} }) != null
+    else
+        false;
+    const nim_audio = b.option(bool, "nim-audio", "Link the bones_audio Nim module (native or Windows cross builds)") orelse (is_native_target or (nim_cross_supported and nim_available));
+    const nim_rhi = b.option(bool, "nim-rhi", "Link the bones_rhi Nim module (native or Windows cross builds)") orelse (is_native_target or (nim_cross_supported and nim_available));
+    if (!is_native_target and !nim_cross_supported and (nim_audio or nim_rhi)) {
+        @panic("Nim cross-codegen is only wired for x86_64-windows targets; pass -Dnim-audio=false -Dnim-rhi=false (the legacy C++ modules are used)");
+    }
+    const nim_cross = !is_native_target and nim_cross_supported and (nim_audio or nim_rhi);
 
     var cpp_sources: std.ArrayList([]const u8) = .empty;
     var c_sources: std.ArrayList([]const u8) = .empty;
@@ -241,9 +363,15 @@ pub fn build(b: *std.Build) void {
 
     const game_include: ?[]const u8 = if (editor) null else game_source;
 
+    const nim_cross_sources: ?NimCrossSources = if (nim_cross)
+        generateNimCrossSources(b, target, nim_audio, nim_rhi)
+    else
+        null;
+
     // Compile-only target: validates that every source builds for a platform
     // without requiring that platform's prebuilt libraries to be linkable.
     const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
+    if (nim_cross_sources) |sources| addNimCrossSources(check_mod, sources);
     const check = b.addLibrary(.{
         .name = "bones_engine_check",
         .root_module = check_mod,
@@ -253,12 +381,13 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(&check.step);
 
     const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
+    if (nim_cross_sources) |sources| addNimCrossSources(mod, sources);
     const exe = b.addExecutable(.{
         .name = if (editor) "bones_editor" else "bones_runtime",
         .root_module = mod,
     });
 
-    if (nim_audio or nim_rhi) {
+    if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one
         // static library (one Nim runtime) and link it into the engine. The
         // library is self-contained: the vendored dr_mp3 is compiled inside it
@@ -295,6 +424,7 @@ pub fn build(b: *std.Build) void {
         exe.root_module.linkSystemLibrary("opengl32", .{});
         exe.root_module.linkSystemLibrary("ws2_32", .{});
         exe.root_module.linkSystemLibrary("winmm", .{});
+        exe.root_module.linkSystemLibrary("dsound", .{});
         exe.root_module.linkSystemLibrary("crypt32", .{});
         exe.root_module.linkSystemLibrary("wldap32", .{});
         exe.root_module.linkSystemLibrary("shell32", .{});
