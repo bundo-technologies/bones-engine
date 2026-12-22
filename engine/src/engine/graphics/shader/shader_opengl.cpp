@@ -32,6 +32,9 @@
 namespace
 {
 	std::unique_ptr<bones::rhi::Buffer> uboLightBlock;
+	// One std140 block shared by every GL shader; the layout lives in
+	// frame_uniforms.h and is uploaded before each draw.
+	std::unique_ptr<bones::rhi::Buffer> uboFrameBlock;
 }
 
 ShaderOpenGL::PointLightVariableIds::PointLightVariableIds(int index, unsigned int programId)
@@ -116,11 +119,22 @@ void ShaderOpenGL::Init()
 	{
 		Debug::PrintError("[Shader] Cannot create the light uniform buffer", true);
 	}
+
+	bones::rhi::BufferDesc frameDesc;
+	frameDesc.size = sizeof(FrameUniforms);
+	frameDesc.usage = bones::rhi::BufferUsage::Uniform;
+	frameDesc.debugName = "FrameUniforms";
+	uboFrameBlock = device->CreateBuffer(frameDesc);
+	if (!uboFrameBlock)
+	{
+		Debug::PrintError("[Shader] Cannot create the frame uniform buffer", true);
+	}
 }
 
 void ShaderOpenGL::Shutdown()
 {
 	uboLightBlock.reset();
+	uboFrameBlock.reset();
 }
 
 void ShaderOpenGL::OnLoadFileReferenceFinished()
@@ -322,19 +336,9 @@ void ShaderOpenGL::SetShaderProjectionCanvas()
 /// <param name="trans"></param>
 void ShaderOpenGL::SetShaderModel(const glm::mat4& trans, const glm::mat3& normalMatrix, const glm::mat4& mvpMatrix)
 {
-	if (m_modelLocation != GL_INVALID_INDEX)
-	{
-		SetShaderAttribut(m_modelLocation, trans);
-	}
-	if (m_MVPLocation != GL_INVALID_INDEX)
-	{
-		//const glm::mat4 MVP = Graphics::usedCamera->m_viewProjectionMatrix * trans;
-		SetShaderAttribut(m_MVPLocation, mvpMatrix);
-	}
-	if (m_normalMatrixLocation != GL_INVALID_INDEX)
-	{
-		SetShaderAttribut(m_normalMatrixLocation, normalMatrix);
-	}
+	m_frameUniforms.model = trans;
+	m_frameUniforms.MVP = mvpMatrix;
+	m_frameUniforms.normalMatrix = glm::mat4(normalMatrix);
 }
 
 /// <summary>
@@ -363,8 +367,8 @@ void ShaderOpenGL::SetShaderModel(const Vector3& position, const Vector3& rotati
 
 void ShaderOpenGL::SetShaderOffsetAndTiling(const Vector2& offset, const Vector2& tiling)
 {
-	SetShaderAttribut(m_offsetLocation, offset);
-	SetShaderAttribut(m_tilingLocation, tiling);
+	m_frameUniforms.offset = glm::vec2(offset.x, offset.y);
+	m_frameUniforms.tiling = glm::vec2(tiling.x, tiling.y);
 }
 
 void ShaderOpenGL::SetAlphaThreshold(float alphaThreshold) 
@@ -414,6 +418,12 @@ void ShaderOpenGL::SetShaderAttribut(const std::string& attribut, const Vector4&
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
 
+	if (attribut == "color")
+	{
+		m_frameUniforms.color = glm::vec4(value.x, value.y, value.z, value.w);
+		return;
+	}
+
 	unsigned int attributId = FindOrAddAttributId(attribut);
 	glUniform4f(attributId, value.x, value.y, value.z, value.w);
 }
@@ -421,6 +431,12 @@ void ShaderOpenGL::SetShaderAttribut(const std::string& attribut, const Vector4&
 void ShaderOpenGL::SetShaderAttribut(const std::string& attribut, const Vector3& value)
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
+
+	if (attribut == "ambientLight")
+	{
+		m_frameUniforms.ambientLight = glm::vec4(value.x, value.y, value.z, 0.0f);
+		return;
+	}
 
 	unsigned int attributId = FindOrAddAttributId(attribut);
 	glUniform3f(attributId, value.x, value.y, value.z);
@@ -499,6 +515,44 @@ void ShaderOpenGL::SetShaderAttribut(unsigned int attributId, const glm::mat3& t
 	glUniformMatrix3fv(attributId, 1, false, glm::value_ptr(trans));
 }
 
+void ShaderOpenGL::BindFrameUniformsLegacy()
+{
+	BindFrameUniformsLegacy(m_frameUniforms);
+}
+
+void ShaderOpenGL::BindFrameUniformsLegacy(const FrameUniforms& uniforms)
+{
+	if (!uboFrameBlock)
+		return;
+
+	bones::rhi::Device* device = Engine::GetRenderer().GetRhiDevice();
+	if (!device)
+		return;
+
+	device->UpdateBuffer(*uboFrameBlock, &uniforms, sizeof(FrameUniforms));
+	glBindBufferBase(GL_UNIFORM_BUFFER, 1, static_cast<GLuint>(uboFrameBlock->GetNativeHandle()));
+}
+
+void ShaderOpenGL::BindFrameUniforms(bones::rhi::CommandList& commandList)
+{
+	BindFrameUniforms(commandList, m_frameUniforms);
+}
+
+void ShaderOpenGL::BindFrameUniforms(bones::rhi::CommandList& commandList, const FrameUniforms& uniforms)
+{
+	if (!uboFrameBlock)
+		return;
+
+	bones::rhi::Device* device = Engine::GetRenderer().GetRhiDevice();
+	if (!device)
+		return;
+
+	// The block is shared by every shader, so always upload: the previous
+	// draw may have left another shader's values in the buffer.
+	device->UpdateBuffer(*uboFrameBlock, &uniforms, sizeof(FrameUniforms));
+	commandList.BindUniformBuffer(1, *uboFrameBlock, 0, sizeof(FrameUniforms));
+}
+
 void ShaderOpenGL::Link()
 {
 	XASSERT(Engine::IsCalledFromMainThread(), "Function called from another thread");
@@ -555,6 +609,14 @@ void ShaderOpenGL::Link()
 		{
 			glBindBufferBase(GL_UNIFORM_BUFFER, bindingPoint, static_cast<GLuint>(uboLightBlock->GetNativeHandle()));
 		}
+	}
+
+	// Frame uniforms are per draw and reach the program through the command
+	// list, at binding point 1 (the light block keeps 0).
+	const GLuint frameBlockIndex = glGetUniformBlockIndex(m_programId, "FrameUniforms");
+	if (frameBlockIndex != GL_INVALID_INDEX)
+	{
+		glUniformBlockBinding(m_programId, frameBlockIndex, 1);
 	}
 #endif
 }
@@ -622,7 +684,7 @@ void ShaderOpenGL::SetDirectionalLightData(const Light& light, const int index)
 
 void ShaderOpenGL::SetAmbientLightData(const Vector3& color)
 {
-	SetShaderAttribut(m_ambientLightLocation, color);
+	m_frameUniforms.ambientLight = glm::vec4(color.x, color.y, color.z, 0.0f);
 }
 
 /// <summary>

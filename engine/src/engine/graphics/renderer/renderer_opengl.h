@@ -83,7 +83,7 @@ public:
 #if defined(BONES_RHI_NIM)
 	void BeginRenderTarget(bones::rhi::RenderTarget& target) override;
 	void EndRenderTarget() override;
-	void DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Texture& texture, const RenderingSettings& settings, uint32_t gpuIndexCount);
+	void DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Material& material, const Texture& texture, const RenderingSettings& settings, uint32_t gpuIndexCount);
 	void DrawLineRhi(const Vector3& a, const Vector3& b, const Color& color, RenderingSettings& settings);
 	[[nodiscard]] bones::rhi::Pipeline* GetOrCreatePipeline(const bones::rhi::VertexLayout& layout, const RenderingSettings& settings, bones::rhi::Topology topology);
 #endif

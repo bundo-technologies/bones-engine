@@ -11,6 +11,12 @@
 #include <unordered_map>
 
 #include <engine/graphics/shader/shader.h>
+#include <engine/graphics/shader/frame_uniforms.h>
+
+namespace bones::rhi
+{
+	class CommandList;
+}
 /**
 * @brief [Internal] Shader file class
 */
@@ -132,6 +138,29 @@ protected:
 
 	[[nodiscard]] unsigned int FindOrAddAttributId(const std::string& attribut);
 
+public:
+	/**
+	* @brief Upload this shader's FrameUniforms and bind the shared UBO.
+	*/
+	void BindFrameUniforms(bones::rhi::CommandList& commandList);
+
+	/**
+	* @brief Upload the given FrameUniforms and bind the shared UBO.
+	*/
+	static void BindFrameUniforms(bones::rhi::CommandList& commandList, const FrameUniforms& uniforms);
+
+	/**
+	* @brief Legacy path: upload and bind the shared UBO with raw GL calls.
+	*/
+	void BindFrameUniformsLegacy();
+
+	/**
+	* @brief Legacy path: upload the given values and bind the shared UBO.
+	*/
+	static void BindFrameUniformsLegacy(const FrameUniforms& uniforms);
+
+protected:
+
 	class PointLightVariableIds
 	{
 	public:
@@ -192,6 +221,9 @@ protected:
 	unsigned int m_usedPointLightCountLocation = 0;
 	unsigned int m_usedSpotLightCountLocation = 0;
 	unsigned int m_usedDirectionalLightCountLocation = 0;
+
+	// Values of the FrameUniforms block, uploaded before each draw.
+	FrameUniforms m_frameUniforms;
 };
 
 #endif

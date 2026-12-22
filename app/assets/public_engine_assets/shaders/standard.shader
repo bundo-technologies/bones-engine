@@ -13,16 +13,23 @@ out vec3 v_Normal;
 out vec3 v_FragPos;
 out vec4 v_Color;
 
-uniform mat4 model; //Model matrice position, rotation and scale
-uniform mat4 MVP; // Model View Projection
-uniform mat3 normalMatrix;
+layout(std140) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
 
 void main()
 {
 	gl_Position = MVP * vec4(a_Position, 1);
 	v_FragPos = vec3(model * vec4(a_Position, 1));
 	v_TexCoord = a_TexCoord;
-	v_Normal = normalMatrix * a_Normal; //TODO Check an object with a bigger scale and with a 	offsetPosition, fix : add to offset * rotation this : * offsetPosition * scale
+	v_Normal = mat3(normalMatrix) * a_Normal; //TODO Check an object with a bigger scale and with a 	offsetPosition, fix : add to offset * rotation this : * offsetPosition * scale
 	v_Color = a_Color;
 }
 
@@ -35,10 +42,16 @@ in vec3 v_FragPos;
 in vec4 v_Color;
 in vec2 v_TexCoord;
 
-uniform vec4 color;
-uniform vec2 tiling;
-uniform vec2 offset;
-uniform vec3 ambientLight;
+layout(std140) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
 
 struct DirectionalLight 
 {

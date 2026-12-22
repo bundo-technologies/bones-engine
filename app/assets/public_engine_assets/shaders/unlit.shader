@@ -10,7 +10,16 @@ layout(location = 3) in vec4 a_Color;
 out vec2 v_TexCoord;
 out vec4 v_Color;
 
-uniform mat4 MVP; // Model View Projection
+layout(std140) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
 
 void main()
 {
@@ -27,9 +36,16 @@ in vec2 v_TexCoord;
 in vec4 v_Color;
 
 uniform sampler2D diffuse;
-uniform vec4 color;
-uniform vec2 tiling;
-uniform vec2 offset;
+layout(std140) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
 
 void main()
 {

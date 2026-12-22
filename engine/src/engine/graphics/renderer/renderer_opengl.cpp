@@ -36,6 +36,8 @@
 
 #include <engine/tools/internal_math.h>
 #include <engine/graphics/texture/texture_default.h>
+#include <engine/graphics/shader/shader_opengl.h>
+#include <engine/graphics/shader/frame_uniforms.h>
 
 namespace
 {
@@ -217,17 +219,29 @@ void RendererOpengl::EnsureLineResources()
 		return;
 	}
 
-	static const char* vertexSource =
-		"#version 330 core\n"
-		"layout(location = 0) in vec3 a_position;\n"
-		"uniform mat4 u_viewProjection;\n"
-		"void main() { gl_Position = u_viewProjection * vec4(a_position, 1.0); }\n";
+	static const char* blockSource =
+		"layout(std140) uniform FrameUniforms\n"
+		"{\n"
+		"\tmat4 MVP;\n"
+		"\tmat4 model;\n"
+		"\tmat4 normalMatrix;\n"
+		"\tvec4 color;\n"
+		"\tvec2 tiling;\n"
+		"\tvec2 offset;\n"
+		"\tvec3 ambientLight;\n"
+		"};\n";
 
-	static const char* fragmentSource =
-		"#version 330 core\n"
-		"uniform vec4 u_color;\n"
-		"out vec4 o_color;\n"
-		"void main() { o_color = u_color; }\n";
+	static const std::string vertexSource =
+		std::string("#version 330 core\n")
+		+ "layout(location = 0) in vec3 a_position;\n"
+		+ blockSource
+		+ "void main() { gl_Position = MVP * vec4(a_position, 1.0); }\n";
+
+	static const std::string fragmentSource =
+		std::string("#version 330 core\n")
+		+ blockSource
+		+ "out vec4 o_color;\n"
+		+ "void main() { o_color = color; }\n";
 
 	auto compile = [](GLenum type, const char* source) -> unsigned int
 	{
@@ -247,8 +261,8 @@ void RendererOpengl::EnsureLineResources()
 		return shader;
 	};
 
-	const unsigned int vertexShader = compile(GL_VERTEX_SHADER, vertexSource);
-	const unsigned int fragmentShader = compile(GL_FRAGMENT_SHADER, fragmentSource);
+	const unsigned int vertexShader = compile(GL_VERTEX_SHADER, vertexSource.c_str());
+	const unsigned int fragmentShader = compile(GL_FRAGMENT_SHADER, fragmentSource.c_str());
 	if (vertexShader == 0 || fragmentShader == 0)
 	{
 		if (vertexShader)
@@ -277,8 +291,13 @@ void RendererOpengl::EnsureLineResources()
 		return;
 	}
 
-	m_lineViewProjLocation = glGetUniformLocation(m_lineProgram, "u_viewProjection");
-	m_lineColorLocation = glGetUniformLocation(m_lineProgram, "u_color");
+	// The line program reads the same FrameUniforms block as the mesh shaders,
+	// bound at point 1 by the command list.
+	const GLuint frameBlockIndex = glGetUniformBlockIndex(m_lineProgram, "FrameUniforms");
+	if (frameBlockIndex != GL_INVALID_INDEX)
+	{
+		glUniformBlockBinding(m_lineProgram, frameBlockIndex, 1);
+	}
 
 	glGenVertexArrays(1, &m_lineVAO);
 	glGenBuffers(1, &m_lineVBO);
@@ -744,7 +763,7 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 	// submeshes are uploaded as two triangles per quad (see UploadMeshData).
 	const uint32_t gpuIndexCount = GetGpuIndexCount(subMesh);
 #if defined(BONES_RHI_NIM)
-	DrawSubMeshRhi(subMesh, texture, settings, gpuIndexCount);
+	DrawSubMeshRhi(subMesh, material, texture, settings, gpuIndexCount);
 #else
 	//Bind all the data
 	if (lastUsedVAO != subMesh.VAO)
@@ -765,6 +784,13 @@ void RendererOpengl::DrawSubMesh(const MeshData::SubMesh& subMesh, const Materia
 		glLoadIdentity();
 		glTranslatef(material.GetOffset().x, material.GetOffset().y, 0);
 		glScalef(material.GetTiling().x, material.GetTiling().y, 1.0f);
+	}
+	else
+	{
+		// The legacy backend keeps the engine program; its FrameUniforms
+		// block is fed by the shared UBO.
+		if (ShaderOpenGL* shader = dynamic_cast<ShaderOpenGL*>(material.GetShader().get()))
+			shader->BindFrameUniformsLegacy();
 	}
 
 	if (subMesh.m_index_count == 0)
@@ -887,14 +913,15 @@ void RendererOpengl::DrawLineRhi(const Vector3& a, const Vector3& b, const Color
 	m_commandList->BindVertexBuffer(*m_lineVertexBuffer);
 
 	// The line program is engine-owned: bind it after the pipeline, which
-	// only provided the geometry layout and the fixed state.
+	// only provided the geometry layout and the fixed state. Its uniforms
+	// come from the shared FrameUniforms block.
 	glUseProgram(m_lineProgram);
-	const glm::mat4& viewProjection = Graphics::usedCamera->m_viewProjectionMatrix;
-	glUniformMatrix4fv(m_lineViewProjLocation, 1, GL_FALSE, &viewProjection[0][0]);
 
+	FrameUniforms lineUniforms;
+	lineUniforms.MVP = Graphics::usedCamera->m_viewProjectionMatrix;
 	const RGBA& vec4Color = color.GetRGBA();
-	const float colorValue[4] = { vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a };
-	glUniform4fv(m_lineColorLocation, 1, colorValue);
+	lineUniforms.color = glm::vec4(vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a);
+	ShaderOpenGL::BindFrameUniforms(*m_commandList, lineUniforms);
 
 	m_commandList->Draw(2);
 
@@ -906,7 +933,7 @@ void RendererOpengl::DrawLineRhi(const Vector3& a, const Vector3& b, const Color
 	Graphics::s_currentMaterial = nullptr;
 }
 
-void RendererOpengl::DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Texture& texture, const RenderingSettings& settings, const uint32_t gpuIndexCount)
+void RendererOpengl::DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Material& material, const Texture& texture, const RenderingSettings& settings, const uint32_t gpuIndexCount)
 {
 	if (!m_passActive || !m_commandList || !m_rhiDevice)
 		return;
@@ -939,6 +966,11 @@ void RendererOpengl::DrawSubMeshRhi(const MeshData::SubMesh& subMesh, const Text
 		return;
 
 	m_commandList->BindPipeline(*pipeline);
+
+	// All per-draw and per-material values travel in the shared std140 block.
+	if (ShaderOpenGL* shader = dynamic_cast<ShaderOpenGL*>(material.GetShader().get()))
+		shader->BindFrameUniforms(*m_commandList);
+
 	if (subMesh.m_vertexBuffer)
 		m_commandList->BindVertexBuffer(*subMesh.m_vertexBuffer);
 	if (subMesh.m_index_count > 0 && subMesh.m_indexBuffer)
@@ -995,12 +1027,12 @@ void RendererOpengl::DrawLine(const Vector3& a, const Vector3& b, const Color& c
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
 		glUseProgram(m_lineProgram);
-		const glm::mat4& viewProjection = Graphics::usedCamera->m_viewProjectionMatrix;
-		glUniformMatrix4fv(m_lineViewProjLocation, 1, GL_FALSE, &viewProjection[0][0]);
 
+		FrameUniforms lineUniforms;
+		lineUniforms.MVP = Graphics::usedCamera->m_viewProjectionMatrix;
 		const RGBA& vec4Color = color.GetRGBA();
-		const float colorValue[4] = { vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a };
-		glUniform4fv(m_lineColorLocation, 1, colorValue);
+		lineUniforms.color = glm::vec4(vec4Color.r, vec4Color.g, vec4Color.b, vec4Color.a);
+		ShaderOpenGL::BindFrameUniformsLegacy(lineUniforms);
 
 		const float vertices[6] = { a.x, a.y, a.z, b.x, b.y, b.z };
 		glBindVertexArray(m_lineVAO);
