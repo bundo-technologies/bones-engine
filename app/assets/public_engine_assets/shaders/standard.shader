@@ -312,3 +312,174 @@ void main
 
 	oColor = float4(result, alpha) * v_Color;
 }
+
+//-------------- {vulkan}
+//-------------- {vertex}
+
+
+#version 450
+
+layout(location = 0) in vec2 a_TexCoord;
+layout(location = 1) in vec3 a_Normal;
+layout(location = 2) in vec3 a_Position;
+layout(location = 3) in vec4 a_Color;
+
+layout(location = 0) out vec2 v_TexCoord;
+layout(location = 1) out vec3 v_Normal;
+layout(location = 2) out vec3 v_FragPos;
+layout(location = 3) out vec4 v_Color;
+
+layout(std140, binding = 1) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
+
+void main()
+{
+	gl_Position = MVP * vec4(a_Position, 1);
+	v_FragPos = vec3(model * vec4(a_Position, 1));
+	v_TexCoord = a_TexCoord;
+	v_Normal = mat3(normalMatrix) * a_Normal; //TODO Check an object with a bigger scale and with a 	offsetPosition, fix : add to offset * rotation this : * offsetPosition * scale
+	v_Color = a_Color;
+}
+
+
+//-------------- {fragment}
+
+
+#version 450
+
+layout(location = 0) out vec4 FragColor;
+
+layout(location = 1) in vec3 v_Normal;
+layout(location = 2) in vec3 v_FragPos;
+layout(location = 3) in vec4 v_Color;
+layout(location = 0) in vec2 v_TexCoord;
+
+layout(std140, binding = 1) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
+
+#define NR_POINT_LIGHTS 10
+#define NR_SPOT_LIGHTS 10
+#define NR_DIRECTIONAL_LIGHTS 10
+
+struct DirectionalLight
+{
+	vec3 direction;
+	vec3 color;
+};
+
+struct PointLight
+{
+	vec3 position;
+	vec3 color;
+	vec3 light_data; // x = constant, y = linear, z = quadratic
+};
+
+struct SpotLight
+{
+	vec3 position;
+	vec3 direction;
+
+	vec3 color;
+	vec4 light_data; // x = linear, y = quadratic, z = cutOff, w = outerCutOff
+};
+
+layout(std140, binding = 0) uniform LightBlock
+{
+	ivec4 usedLightCounts; // x = point, y = spot, z = directional
+	ivec4 pointLightIndices[NR_POINT_LIGHTS];
+	ivec4 spotLightIndices[NR_SPOT_LIGHTS];
+	ivec4 directionalLightIndices[NR_DIRECTIONAL_LIGHTS];
+
+	PointLight pointLights[NR_POINT_LIGHTS];
+	SpotLight spotLights[NR_SPOT_LIGHTS];
+	DirectionalLight directionalLights[NR_DIRECTIONAL_LIGHTS];
+} lightBlock;
+
+layout(binding = 2) uniform sampler2D diffuse;
+
+vec3 CalculateDirectionalLight(DirectionalLight light2, vec3 norm, vec3 fragPos) 
+{
+	vec3 lightDir = normalize(-light2.direction); // Directional light
+	float diff = max(dot(norm, lightDir), 0.0); //If the light is behind the face, diff is 0
+	vec3 diffuse = (diff * vec3(texture(diffuse, (v_TexCoord * tiling) + offset))) * light2.color * 2; //Set the light color and intensity
+
+	return diffuse;
+}
+
+vec3 CalculatePointLight(PointLight light2, vec3 norm, vec3 fragPos) 
+{
+	vec3 lightVec = light2.position - fragPos;
+	vec3 lightDir = normalize(light2.position - fragPos); //Direction of the point light between the light source and the face
+	float diff = max(dot(norm, lightDir), 0.0); //If the light is behind the face, diff is 0
+	vec3 diffuse = (diff * vec3(texture(diffuse, (v_TexCoord * tiling) + offset))) * light2.color * 2; //Set the light color and intensity
+
+	float distanceSq = dot(lightVec, lightVec); // distance square
+	float attenuation = 1.0f / (light2.light_data.x + light2.light_data.y * sqrt(distanceSq) + light2.light_data.z * distanceSq);
+
+	vec3 result = (diffuse * attenuation);
+	return result;
+}
+
+vec3 CalculateSpotLight(SpotLight light2, vec3 norm, vec3 fragPos) 
+{
+	vec3 lightDir = normalize(light2.position - fragPos); //Direction of the point light between the light source and the face
+	float diff = max(dot(norm, lightDir), 0.0); //If the light is behind the face, diff is 0
+	vec3 diffuse = (diff * vec3(texture(diffuse, (v_TexCoord * tiling) + offset))) * light2.color * 2; //Set the light color and intensity
+
+	float distance = length(light2.position - fragPos);
+	float attenuation = 1.0 / (1 + light2.light_data.x * distance + light2.light_data.y * (distance * distance));
+
+	float theta = dot(lightDir, normalize(-light2.direction));
+	float epsilon = light2.light_data.z - light2.light_data.w;
+	float intensity = clamp((theta - light2.light_data.w) / epsilon, 0.0, 1.0);
+	diffuse *= intensity;
+
+	//Result
+	vec3 result = (diffuse * attenuation); //Set face result
+	return result;
+}
+
+void main()
+{
+	vec4 textureFrag = texture(diffuse, (v_TexCoord * tiling) + offset);
+
+	vec3 norm = normalize(v_Normal); //Direction of normals
+
+	//Result
+	vec3 result = vec3(0,0,0); //Set face result
+	for (int i = 0; i < lightBlock.usedLightCounts.x; i++)
+	{
+		result += CalculatePointLight(lightBlock.pointLights[lightBlock.pointLightIndices[i].x], norm, v_FragPos);
+	}
+	for (int i = 0; i < lightBlock.usedLightCounts.y; i++)
+	{
+		result += CalculateSpotLight(lightBlock.spotLights[lightBlock.spotLightIndices[i].x], norm, v_FragPos);
+	}
+	for (int i = 0; i < lightBlock.usedLightCounts.z; i++)
+	{
+		result += CalculateDirectionalLight(lightBlock.directionalLights[lightBlock.directionalLightIndices[i].x], norm, v_FragPos);
+	}
+	result += textureFrag.xyz * ambientLight;
+
+	float alpha = textureFrag.w * color.w;
+
+	FragColor = vec4(result * color.xyz, alpha) * v_Color; //Add texture color
+}
+
+

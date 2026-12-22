@@ -100,3 +100,69 @@ void main
 	
 	oColor = float4(result, alpha) * v_Color;
 }
+
+//-------------- {vulkan}
+//-------------- {vertex}
+
+
+#version 450 core
+
+layout(location = 0) in vec2 a_TexCoord;
+layout(location = 2) in vec3 a_Position;
+layout(location = 3) in vec4 a_Color;
+
+layout(location = 0) out vec2 v_TexCoord;
+layout(location = 1) out vec4 v_Color;
+
+layout(std140, binding = 1) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
+
+void main()
+{
+	gl_Position = MVP * vec4(a_Position, 1);
+	v_TexCoord = a_TexCoord;
+	v_Color = a_Color;
+}
+
+
+//-------------- {fragment}
+
+
+#version 450 core
+
+layout(location = 0) out vec4 FragColor;
+
+layout(location = 0) in vec2 v_TexCoord;
+layout(location = 1) in vec4 v_Color;
+
+layout(binding = 2) uniform sampler2D diffuse;
+layout(std140, binding = 1) uniform FrameUniforms
+{
+	mat4 MVP;
+	mat4 model;
+	mat4 normalMatrix;
+	vec4 color;
+	vec2 tiling;
+	vec2 offset;
+	vec3 ambientLight;
+};
+
+void main()
+{
+	vec4 textureFrag = texture(diffuse, (v_TexCoord * tiling) + offset);
+	vec3 result = color.xyz * textureFrag.xyz; // Multiply color material and texture fragment
+
+	float alpha = textureFrag.w * color.w;
+
+	FragColor = vec4(result, alpha) * v_Color; //Add texture color
+}
+
+
