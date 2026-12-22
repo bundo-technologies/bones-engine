@@ -27,6 +27,7 @@
 #include <engine/debug/stack_debug_object.h>
 
 #include <engine/graphics/shader/shader_opengl.h>
+#include <engine/graphics/shader/shader_vulkan.h>
 #include <engine/graphics/shader/shader_rsx.h>
 #include <engine/graphics/shader/shader_null.h>
 
@@ -215,6 +216,10 @@ std::shared_ptr<Shader> Shader::MakeShader()
 
 #if defined(__PS3__)
 	std::shared_ptr<Shader> newFileRef = std::make_shared<ShaderRSX>();
+#elif defined(BONES_VULKAN) && defined(BONES_VULKAN_RENDERER)
+	// Selected only once the Vulkan renderer exists: BONES_VULKAN alone is on by
+	// default on Linux and the editor still renders through OpenGL.
+	std::shared_ptr<Shader> newFileRef = std::make_shared<ShaderVulkan>();
 #elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	std::shared_ptr<Shader> newFileRef = std::make_shared<ShaderOpenGL>();
 #else
