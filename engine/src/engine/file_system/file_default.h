@@ -10,10 +10,16 @@
  * [Internal]
  */
 #include <string>
+#if !defined(BONES_ZIG_FS)
 #include <fstream>
+#endif
 
 #include <engine/api.h>
 #include "file.h"
+
+#if defined(BONES_ZIG_FS)
+#include "../../../zig/fs.h"
+#endif
 
 
 class Directory;
@@ -81,5 +87,9 @@ public:
 	void Write(const unsigned char* data, size_t size) override;
 
 protected:
+#if defined(BONES_ZIG_FS)
+	bz_file m_file = BZ_INVALID_HANDLE;
+#else
 	std::fstream m_file;
+#endif
 };

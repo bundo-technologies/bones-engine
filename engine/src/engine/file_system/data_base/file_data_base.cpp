@@ -9,6 +9,10 @@
 #include <engine/reflection/reflection_utils.h>
 #include <engine/debug/stack_debug_object.h>
 
+#if defined(BONES_ZIG_FS)
+#include "../../../../zig/fs.h"
+#endif
+
 using ordered_json = nlohmann::ordered_json;
 
 ReflectiveData FileDataBaseEntry::GetReflectiveData()
@@ -180,12 +184,20 @@ IntegrityState FileDataBase::CheckIntegrity()
 
 #if defined(EDITOR)
 	std::shared_ptr<File> bitFile = m_bitFile.GetFile();
+#if defined(BONES_ZIG_FS)
+	const int64_t bitFileSize = bz_file_size(bitFile->GetPath().data(), bitFile->GetPath().size());
+	if (bitFileSize < 0 || static_cast<size_t>(bitFileSize) != totalSize)
+	{
+		state |= static_cast<int>(IntegrityState::Integrity_Wrong_Bit_File_Size);
+	}
+#else
 	size_t bitFileSize = std::filesystem::file_size(bitFile->GetPath());
 
 	if (bitFileSize != totalSize)
 	{
 		state |= static_cast<int>(IntegrityState::Integrity_Wrong_Bit_File_Size);
 	}
+#endif
 #endif
 
 	return static_cast<IntegrityState>(state);

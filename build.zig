@@ -261,6 +261,10 @@ fn createEngineModule(
     }
     if (nim_audio) mod.addCMacro("BONES_AUDIO_NIM", "1");
     if (nim_rhi) mod.addCMacro("BONES_RHI_NIM", "1");
+    // The filesystem core is Zig (engine/zig/fs.zig) and the C++ classes
+    // delegate to its C ABI. Zig cross-compiles, so this is enabled on every
+    // target; the library is linked into the executable below.
+    mod.addCMacro("BONES_ZIG_FS", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
         mod.addCMacro("_WIN32", "1");
@@ -419,6 +423,20 @@ pub fn build(b: *std.Build) void {
         .root_module = mod,
     });
     exe.root_module.linkLibrary(app_lib);
+
+    // Filesystem core in Zig, linked into the engine (see BONES_ZIG_FS).
+    const zig_fs_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .root_source_file = b.path("engine/zig/fs.zig"),
+        .link_libc = true,
+    });
+    const zig_fs = b.addLibrary(.{
+        .name = "bones_zig_fs",
+        .root_module = zig_fs_mod,
+        .linkage = .static,
+    });
+    exe.root_module.linkLibrary(zig_fs);
 
     if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one

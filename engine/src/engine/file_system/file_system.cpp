@@ -27,6 +27,10 @@
 #include "file_ps3.h"
 #include "file_default.h"
 
+#if defined(BONES_ZIG_FS)
+#include "../../../zig/fs.h"
+#endif
+
 #pragma region File
 
 #pragma endregion
@@ -35,6 +39,9 @@
 
 bool FileSystem::Rename(const std::string& path, const std::string& newPath)
 {
+#if defined(BONES_ZIG_FS) && !defined(__PS3__)
+	return bz_path_rename(path.data(), path.size(), newPath.data(), newPath.size(), 0) != 0;
+#else
 	bool success = true;
 	try
 	{
@@ -54,11 +61,40 @@ bool FileSystem::Rename(const std::string& path, const std::string& newPath)
 		success = false;
 	}
 	return success;
+#endif
 }
 
 bool FileSystem::WriteFileSafely(const std::string& path, const std::string& data)
 {
-#if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
+#if defined(BONES_ZIG_FS) && !defined(__PS3__)
+	// Write to a temporary file, check it, then move it over the original.
+	const std::string tempPath = path + ".tmp";
+	bz_file tempFile = bz_file_open(tempPath.data(), tempPath.size(), BZ_OPEN_WRITE_CREATE);
+	if (tempFile == BZ_INVALID_HANDLE)
+	{
+		Debug::PrintError("[FileSystem::WriteFileSafely] Fail to create the temporary file: " + tempPath, true);
+		return false;
+	}
+	bz_file_truncate(tempFile, 0);
+	const int64_t written = bz_file_write(tempFile, data.data(), data.size());
+	const int64_t tempSize = bz_file_size_handle(tempFile);
+	bz_file_close(tempFile);
+
+	if (written != static_cast<int64_t>(data.size()) || tempSize != static_cast<int64_t>(data.size()))
+	{
+		bz_path_delete(tempPath.data(), tempPath.size());
+		Debug::PrintError("[FileSystem::WriteFileSafely] The temporary file is incomplete: " + tempPath, true);
+		return false;
+	}
+
+	if (bz_path_rename(tempPath.data(), tempPath.size(), path.data(), path.size(), 1) == 0)
+	{
+		bz_path_delete(tempPath.data(), tempPath.size());
+		Debug::PrintError("[FileSystem::WriteFileSafely] Fail to write the file: " + path, true);
+		return false;
+	}
+	return true;
+#elif defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	const std::string tempPath = path + ".tmp";
 	try
 	{
@@ -113,6 +149,9 @@ bool FileSystem::WriteFileSafely(const std::string& path, const std::string& dat
 
 CopyFileResult FileSystem::CopyFile(const std::string& path, const std::string& newPath, bool replace)
 {
+#if defined(BONES_ZIG_FS) && !defined(__PS3__)
+	return static_cast<CopyFileResult>(bz_path_copy(path.data(), path.size(), newPath.data(), newPath.size(), replace ? 1 : 0));
+#else
 	CopyFileResult result = CopyFileResult::Success;
 #if !defined(__PS3__)
 	try
@@ -139,6 +178,7 @@ CopyFileResult FileSystem::CopyFile(const std::string& path, const std::string& 
 	}
 #endif
 	return result;
+#endif
 }
 
 //std::vector<std::shared_ptr<File>> files;
@@ -181,8 +221,12 @@ std::shared_ptr<Directory> FileSystem::MakeDirectory(const std::string& path)
 
 std::string FileSystem::ConvertWindowsPathToBasicPath(const std::string& path)
 {
-	const size_t pathSize = path.size();
 	std::string newPath = path;
+#if defined(BONES_ZIG_FS)
+	if (!newPath.empty())
+		bz_path_to_basic(newPath.data(), newPath.size());
+#else
+	const size_t pathSize = path.size();
 	for (size_t i = 0; i < pathSize; i++)
 	{
 		if (path[i] == '\\')
@@ -190,13 +234,18 @@ std::string FileSystem::ConvertWindowsPathToBasicPath(const std::string& path)
 			newPath[i] = '/';
 		}
 	}
+#endif
 	return newPath;
 }
 
 std::string FileSystem::ConvertBasicPathToWindowsPath(const std::string& path)
 {
-	const size_t pathSize = path.size();
 	std::string newPath = path;
+#if defined(BONES_ZIG_FS)
+	if (!newPath.empty())
+		bz_path_to_windows(newPath.data(), newPath.size());
+#else
+	const size_t pathSize = path.size();
 	for (size_t i = 0; i < pathSize; i++)
 	{
 		if (path[i] == '/')
@@ -204,6 +253,7 @@ std::string FileSystem::ConvertBasicPathToWindowsPath(const std::string& path)
 			newPath[i] = '\\';
 		}
 	}
+#endif
 	return newPath;
 }
 
@@ -218,7 +268,9 @@ bool FileSystem::CreateFolder(const std::string& path)
 {
 	XASSERT(!path.empty(), "[FileSystem::CreateFolder] path is empty");
 	bool result = true;
-#if defined(__PS3__)
+#if defined(BONES_ZIG_FS) && !defined(__PS3__)
+	result = bz_dir_create(path.data(), path.size()) != 0;
+#elif defined(__PS3__)
 	std::string tempPath = path;
 	if (tempPath[0] != '/')
 	{
@@ -246,7 +298,9 @@ void FileSystem::Delete(const std::string& path)
 	std::string tempPath = path;
 
 
-#if defined(__PS3__)
+#if defined(BONES_ZIG_FS) && !defined(__PS3__)
+	bz_path_delete(tempPath.data(), tempPath.size());
+#elif defined(__PS3__)
 	if (tempPath[0] != '/')
 	{
 		tempPath = Application::GetGameDataFolder() + path;
