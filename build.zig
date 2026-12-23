@@ -225,6 +225,7 @@ fn createEngineModule(
     nim_audio: bool,
     nim_rhi: bool,
     game_include: ?[]const u8,
+    root_source: ?[]const u8,
     cpp_sources: []const []const u8,
     c_sources: []const []const u8,
 ) *std.Build.Module {
@@ -233,6 +234,7 @@ fn createEngineModule(
     const mod = b.createModule(.{
         .target = target,
         .optimize = optimize,
+        .root_source_file = if (root_source) |path| b.path(path) else null,
         // On Linux, match the system libstdc++ used by Qt6 and the other
         // system C++ libraries. Zig's bundled libc++ is not ABI-compatible
         // with them. Windows still cross-compiles with Zig's bundled libc++.
@@ -359,6 +361,8 @@ pub fn build(b: *std.Build) void {
         collectSources(b, b.allocator, &cpp_sources, &c_sources, game_dir) catch @panic("failed to list game sources");
     }
     c_sources.append(b.allocator, b.dupe(EnginePaths.engine_src ++ "/gl.c")) catch @panic("OOM");
+    // Entry shim: the CRT runs the C++ constructors and calls this main, which
+    // forwards to bones_main in main.zig.
     cpp_sources.append(b.allocator, b.dupe(EnginePaths.app_src ++ "/main.cpp")) catch @panic("OOM");
 
     const game_include: ?[]const u8 = if (editor) null else game_source;
@@ -370,7 +374,7 @@ pub fn build(b: *std.Build) void {
 
     // Compile-only target: validates that every source builds for a platform
     // without requiring that platform's prebuilt libraries to be linkable.
-    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
+    const check_mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, null, cpp_sources.items, c_sources.items);
     if (nim_cross_sources) |sources| addNimCrossSources(check_mod, sources);
     const check = b.addLibrary(.{
         .name = "bones_engine_check",
@@ -380,12 +384,41 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "Compile the engine without linking");
     check_step.dependOn(&check.step);
 
-    const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, cpp_sources.items, c_sources.items);
+    const mod = createEngineModule(b, target, optimize, is_windows, editor, qt, vulkan, nim_audio, nim_rhi, game_include, null, cpp_sources.items, c_sources.items);
     if (nim_cross_sources) |sources| addNimCrossSources(mod, sources);
+
+    // Generate the Zig bindings of the public C ABI from its header, so the Zig
+    // entry point consumes exactly what the C/C++ engine exports.
+    const api_translate = b.addTranslateC(.{
+        .root_source_file = b.path(EnginePaths.engine_src ++ "/bones/api.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    api_translate.addIncludePath(b.path(EnginePaths.engine_src));
+
+    // The program logic (bones_main) is Zig, compiled as a static library: a
+    // library has no entry point, so Zig's start code does not take over. The
+    // C++ shim in app/src/main.cpp stays as the entry so the C library startup
+    // runs the C++ global constructors first.
+    const app_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .root_source_file = b.path(EnginePaths.app_src ++ "/main.zig"),
+        .link_libc = true,
+    });
+    app_mod.addImport("bones_api", api_translate.createModule());
+    const app_lib = b.addLibrary(.{
+        .name = "bones_app",
+        .root_module = app_mod,
+        .linkage = .static,
+    });
+
     const exe = b.addExecutable(.{
         .name = if (editor) "bones_editor" else "bones_runtime",
         .root_module = mod,
     });
+    exe.root_module.linkLibrary(app_lib);
 
     if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one
