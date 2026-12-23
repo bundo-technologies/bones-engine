@@ -15,6 +15,10 @@ class Quaternion;
 
 #include <glm/fwd.hpp>
 
+#if defined(BONES_ZIG_TOOLS)
+#include "../../../zig/tools.h"
+#endif
+
 
 /**
 * @brief InternalMath class for basics operations

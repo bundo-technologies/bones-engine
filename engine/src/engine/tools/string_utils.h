@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+#if defined(BONES_ZIG_TOOLS)
+#include "../../../zig/tools.h"
+#endif
+
 class StringUtils
 {
 public:
@@ -41,4 +45,3 @@ public:
 	*/
 	[[nodiscard]] static std::string ToUpper(const std::string& text);
 };
-

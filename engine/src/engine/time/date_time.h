@@ -11,6 +11,10 @@
 
 #include <engine/api.h>
 
+#if defined(BONES_ZIG_TIME)
+#include "../../../zig/time.h"
+#endif
+
 class API DateTime
 {
 public:
@@ -32,4 +36,3 @@ public:
 	uint32_t month = 0;
 	uint32_t year = 0;
 };
-

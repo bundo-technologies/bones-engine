@@ -41,6 +41,28 @@ fn pathIsDirectory(b: *std.Build, path: []const u8) bool {
     return true;
 }
 
+/// Build one of the Zig core modules under engine/zig as a static library that
+/// the engine links. Zig cross-compiles these, so they work on every target.
+fn addZigCoreLibrary(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    name: []const u8,
+    source: []const u8,
+) *std.Build.Step.Compile {
+    const lib_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .root_source_file = b.path(source),
+        .link_libc = true,
+    });
+    return b.addLibrary(.{
+        .name = name,
+        .root_module = lib_mod,
+        .linkage = .static,
+    });
+}
+
 /// Add the include flags of the system libstdc++ that Qt6 and the other system
 /// C++ libraries were built against. Zig's bundled libc++ headers are disabled
 /// with -nostdinc++; the real C++ include search path is read from g++ so that
@@ -265,6 +287,11 @@ fn createEngineModule(
     // delegate to its C ABI. Zig cross-compiles, so this is enabled on every
     // target; the library is linked into the executable below.
     mod.addCMacro("BONES_ZIG_FS", "1");
+    // Same for the input state machine (engine/zig/inputs.zig).
+    mod.addCMacro("BONES_ZIG_INPUTS", "1");
+    // And the time and tool helpers (engine/zig/time.zig, tools.zig).
+    mod.addCMacro("BONES_ZIG_TIME", "1");
+    mod.addCMacro("BONES_ZIG_TOOLS", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
         mod.addCMacro("_WIN32", "1");
@@ -424,19 +451,12 @@ pub fn build(b: *std.Build) void {
     });
     exe.root_module.linkLibrary(app_lib);
 
-    // Filesystem core in Zig, linked into the engine (see BONES_ZIG_FS).
-    const zig_fs_mod = b.createModule(.{
-        .target = target,
-        .optimize = optimize,
-        .root_source_file = b.path("engine/zig/fs.zig"),
-        .link_libc = true,
-    });
-    const zig_fs = b.addLibrary(.{
-        .name = "bones_zig_fs",
-        .root_module = zig_fs_mod,
-        .linkage = .static,
-    });
-    exe.root_module.linkLibrary(zig_fs);
+    // Filesystem and input cores in Zig, linked into the engine (see the
+    // BONES_ZIG_* macros in createEngineModule).
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_fs", "engine/zig/fs.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_inputs", "engine/zig/inputs.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_time", "engine/zig/time.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_tools", "engine/zig/tools.zig"));
 
     if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one

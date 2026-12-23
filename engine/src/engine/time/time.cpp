@@ -13,23 +13,39 @@
 #include <engine/debug/debug.h>
 #include <engine/debug/stack_debug_object.h>
 
+#if !defined(BONES_ZIG_TIME)
 float Time::s_timeScale = 1;
 float Time::s_time = 0;
 float Time::s_unscaledTime = 0;
 float Time::s_deltaTime = 0;
 float Time::s_unscaledDeltaTime = 0;
+#endif
 
 std::chrono::time_point<std::chrono::high_resolution_clock> start_point, end_point;
+
+#if defined(BONES_ZIG_TIME)
+namespace
+{
+	uint64_t ToNanoseconds(const std::chrono::time_point<std::chrono::high_resolution_clock>& point)
+	{
+		return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(point.time_since_epoch()).count());
+	}
+}
+#endif
 
 #pragma region Accessors
 
 void Time::SetTimeScale(float _timeScale)
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
+#if defined(BONES_ZIG_TIME)
+	bz_time_set_scale(_timeScale);
+#else
 	if (_timeScale < 0)
 		_timeScale = 0;
 
 	Time::s_timeScale = _timeScale;
+#endif
 }
 
 #pragma endregion
@@ -45,8 +61,12 @@ void Time::Reset()
 {
 	start_point = std::chrono::high_resolution_clock::now();
 	end_point = start_point;
+#if defined(BONES_ZIG_TIME)
+	bz_time_reset(ToNanoseconds(start_point));
+#else
 	s_time = 0;
 	s_unscaledTime = 0;
+#endif
 }
 
 void Time::UpdateTime()
@@ -55,6 +75,10 @@ void Time::UpdateTime()
 
 	SCOPED_PROFILER("Time::UpdateTime", scopeBenchmark);
 	start_point = std::chrono::high_resolution_clock::now();
+#if defined(BONES_ZIG_TIME)
+	bz_time_update(ToNanoseconds(start_point));
+	end_point = start_point;
+#else
 	const float tempDeltaTime = std::chrono::duration<float>(start_point - end_point).count();
 	end_point = start_point;
 	s_deltaTime = tempDeltaTime * s_timeScale;
@@ -72,4 +96,5 @@ void Time::UpdateTime()
 
 	s_time += s_deltaTime;
 	s_unscaledTime += s_unscaledDeltaTime;
+#endif
 }

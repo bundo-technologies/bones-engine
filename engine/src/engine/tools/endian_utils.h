@@ -3,6 +3,10 @@
 #include <stdint.h>
 #include <cstddef>
 
+#if defined(BONES_ZIG_TOOLS)
+#include "../../../zig/tools.h"
+#endif
+
 /**
 * @brief Utility class for endian conversion.
 */
@@ -21,6 +25,11 @@ public:
 	template <typename T>
 	static T SwapEndian(T value)
 	{
+#if defined(BONES_ZIG_TOOLS)
+		T dest;
+		bz_tools_swap_endian(&value, &dest, sizeof(T));
+		return dest;
+#else
 		union
 		{
 			T value;
@@ -35,6 +44,6 @@ public:
 		}
 
 		return dest.value;
+#endif
 	}
 };
-

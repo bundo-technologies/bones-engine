@@ -41,6 +41,17 @@ Vector3 Spline::GetValueAt(const float t) const
 		const Vector3& beforeTransformPos = beforeTransform->GetPosition();
 		const Vector3& parent2TransformPos = parent2Transform->GetPosition();
 
+#if defined(BONES_ZIG_TOOLS)
+		const BzVec3 value = bz_tools_curve_bezier(
+			parentPos.x, parentPos.y, parentPos.z,
+			nextTransformPos.x, nextTransformPos.y, nextTransformPos.z,
+			beforeTransformPos.x, beforeTransformPos.y, beforeTransformPos.z,
+			parent2TransformPos.x, parent2TransformPos.y, parent2TransformPos.z,
+			tVal);
+		result.x = value.x;
+		result.y = value.y;
+		result.z = value.z;
+#else
 		const float pow1 = powf(1 - tVal, 3);
 		const float pow2 = powf((1 - tVal), 2);
 		const float pow3 = powf(tVal, 2);
@@ -49,6 +60,7 @@ Vector3 Spline::GetValueAt(const float t) const
 		result.x = pow1 * parentPos.x + 3 * pow2 * tVal * nextTransformPos.x + 3 * (1 - tVal) * pow3 * beforeTransformPos.x + pow4 * parent2TransformPos.x;
 		result.y = pow1 * parentPos.y + 3 * pow2 * tVal * nextTransformPos.y + 3 * (1 - tVal) * pow3 * beforeTransformPos.y + pow4 * parent2TransformPos.y;
 		result.z = pow1 * parentPos.z + 3 * pow2 * tVal * nextTransformPos.z + 3 * (1 - tVal) * pow3 * beforeTransformPos.z + pow4 * parent2TransformPos.z;
+#endif
 	}
 
 	return result;

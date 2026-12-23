@@ -16,6 +16,9 @@
 
 void InternalMath::MultiplyMatrices(const float* A, const float* B, float* result, int rA, int cA, int rB, int cB)
 {
+#if defined(BONES_ZIG_TOOLS)
+	bz_tools_multiply_matrices(A, B, result, rA, cA, rB, cB);
+#else
 	if (cA != rB)
 	{
 		return;
@@ -35,6 +38,7 @@ void InternalMath::MultiplyMatrices(const float* A, const float* B, float* resul
 			result[i * cB + j] = temp;
 		}
 	}
+#endif
 }
 
 glm::mat4 InternalMath::CreateModelMatrix(const Vector3& position, const Vector3& rotation, const Vector3& scale)
@@ -67,12 +71,16 @@ glm::mat4 InternalMath::CreateModelMatrix(const Vector3& position, const Quatern
 
 unsigned int InternalMath::NextPow2(const unsigned int value)
 {
+#if defined(BONES_ZIG_TOOLS)
+	return bz_tools_next_pow2(value);
+#else
 	unsigned int poweroftwo = 1;
 	while (poweroftwo < value)
 	{
 		poweroftwo <<= 1;
 	}
 	return poweroftwo;
+#endif
 }
 
 glm::mat4 InternalMath::MultiplyMatrices(const glm::mat4& matA, const glm::mat4& matB)
@@ -84,6 +92,9 @@ glm::mat4 InternalMath::MultiplyMatrices(const glm::mat4& matA, const glm::mat4&
 
 unsigned int InternalMath::PreviousPow2(const unsigned int value)
 {
+#if defined(BONES_ZIG_TOOLS)
+	return bz_tools_previous_pow2(value);
+#else
 	unsigned int poweroftwo = 1;
 	unsigned int lastPower = poweroftwo;
 	while ((poweroftwo << 1) <= value)
@@ -92,10 +103,15 @@ unsigned int InternalMath::PreviousPow2(const unsigned int value)
 		lastPower = poweroftwo;
 	}
 	return lastPower;
+#endif
 }
 
 Vector3 InternalMath::Get3DDirectionFromAngles(const float angleA, const float angleB)
 {
+#if defined(BONES_ZIG_TOOLS)
+	const BzVec3 direction = bz_tools_direction_3d(angleA, angleB);
+	return Vector3(direction.x, direction.y, direction.z);
+#else
 	Vector3 direction = Vector3();
 	const float TempS = angleA / 180.0f * Math::PI;
 	const float TempT = (180 - angleB) / 180.0f * Math::PI;
@@ -109,10 +125,15 @@ Vector3 InternalMath::Get3DDirectionFromAngles(const float angleA, const float a
 	direction.z = cosTempS * cosTempT;
 
 	return direction;
+#endif
 }
 
 Vector2 InternalMath::Get2DDirectionFromAngle(const float angleA)
 {
+#if defined(BONES_ZIG_TOOLS)
+	const BzVec2 direction = bz_tools_direction_2d(angleA);
+	return Vector2(direction.x, direction.y);
+#else
 	Vector2 direction = Vector2();
 	const float TempS = angleA / 180.0f * Math::PI;
 
@@ -122,4 +143,5 @@ Vector2 InternalMath::Get2DDirectionFromAngle(const float angleA)
 	direction.x = cosTempS;
 	direction.y = -SinTempS;
 	return direction;
+#endif
 }

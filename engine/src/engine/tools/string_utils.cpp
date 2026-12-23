@@ -8,6 +8,9 @@
 
 bool StringUtils::FindTag(const std::string& textToSearchIn, const size_t index, const size_t textSize, const std::string& textToFind, size_t& startPosition, size_t& endPosition)
 {
+#if defined(BONES_ZIG_TOOLS)
+	return bz_tools_find_tag(textToSearchIn.data(), textToSearchIn.size(), index, textSize, textToFind.data(), textToFind.size(), &startPosition, &endPosition);
+#else
 	bool found = false;
 	const size_t textToFindSize = textToFind.size();
 	bool notEquals = false;
@@ -35,10 +38,26 @@ bool StringUtils::FindTag(const std::string& textToSearchIn, const size_t index,
 		}
 	}
 	return found;
+#endif
 }
 
 std::vector<std::string> StringUtils::Split(const std::string& text, const char delimiter)
 {
+#if defined(BONES_ZIG_TOOLS)
+	std::vector<std::string> result;
+	const size_t count = bz_tools_string_split(text.data(), text.size(), delimiter, nullptr, 0);
+	if (count == 0)
+		return result;
+
+	std::vector<BzStringSpan> spans(count);
+	bz_tools_string_split(text.data(), text.size(), delimiter, spans.data(), spans.size());
+	result.reserve(count);
+	for (const BzStringSpan& span : spans)
+	{
+		result.emplace_back(span.ptr, span.len);
+	}
+	return result;
+#else
 	std::vector<std::string> result;
 
 	size_t offset = 0;
@@ -62,10 +81,17 @@ std::vector<std::string> StringUtils::Split(const std::string& text, const char 
 	}
 
 	return result;
+#endif
 }
 
 std::string StringUtils::ToLower(const std::string& text)
 {
+#if defined(BONES_ZIG_TOOLS)
+	std::string result = text;
+	if (!result.empty())
+		bz_tools_string_to_lower(result.data(), result.size());
+	return result;
+#else
 	std::string result = text;
 
 	size_t size = result.size();
@@ -75,10 +101,17 @@ std::string StringUtils::ToLower(const std::string& text)
 	}
 
 	return result;
+#endif
 }
 
 std::string StringUtils::ToUpper(const std::string& text)
 {
+#if defined(BONES_ZIG_TOOLS)
+	std::string result = text;
+	if (!result.empty())
+		bz_tools_string_to_upper(result.data(), result.size());
+	return result;
+#else
 	std::string result = text;
 
 	size_t size = result.size();
@@ -88,4 +121,5 @@ std::string StringUtils::ToUpper(const std::string& text)
 	}
 
 	return result;
+#endif
 }

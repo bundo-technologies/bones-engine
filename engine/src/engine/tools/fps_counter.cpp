@@ -3,8 +3,29 @@
 #include <engine/time/time.h>
 #include <engine/graphics/ui/text_renderer.h>
 
+#if defined(BONES_ZIG_TOOLS)
+#include "../../../zig/tools.h"
+#endif
+
 void FpsCounter::Update()
 {
+#if defined(BONES_ZIG_TOOLS)
+	const float deltaTime = Time::GetUnscaledDeltaTime();
+
+	// Basic FPS average calculation
+	bz_tools_fps_accumulate(&m_lastFps, &m_updateCounter, deltaTime);
+
+	const std::shared_ptr<TextRenderer> textRendererLock = m_textRenderer.lock();
+	if (textRendererLock)
+	{
+		char shortBuffer[64];
+		const size_t shortLength = bz_tools_fps_display(m_lastFps, &m_updateCounter, deltaTime, showAverage, shortBuffer, sizeof(shortBuffer));
+		if (shortLength > 0)
+		{
+			textRendererLock->SetText("FPS: " + std::string(shortBuffer, shortLength));
+		}
+	}
+#else
 	// Basic FPS average calculation
 	m_lastFps += 1 / Time::GetUnscaledDeltaTime();
 	m_lastFps /= 2.0f;
@@ -34,6 +55,7 @@ void FpsCounter::Update()
 			textRendererLock->SetText("FPS: " + fpsShortString);
 		}
 	}
+#endif
 }
 
 ReflectiveData FpsCounter::GetReflectiveData()

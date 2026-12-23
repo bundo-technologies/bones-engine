@@ -18,6 +18,10 @@
 #include <engine/math/vector2_int.h>
 #include <engine/constants.h>
 
+#if defined(BONES_ZIG_INPUTS)
+#include "../../../zig/inputs.h"
+#endif
+
 #define PLAYER_1 0
 #define PLAYER_2 1
 #define PLAYER_3 2
@@ -186,12 +190,16 @@ public:
 			return false;
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_get_key_down(static_cast<int>(keyCode), controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
 		}
 
 		return s_inputs[controllerIndex][(int)keyCode].pressed;
+#endif
 	}
 
 	/**
@@ -206,12 +214,16 @@ public:
 			return false;
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_get_key(static_cast<int>(keyCode), controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
 		}
 
 		return s_inputs[controllerIndex][(int)keyCode].held;
+#endif
 	}
 
 	/**
@@ -226,12 +238,16 @@ public:
 			return false;
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_get_key_up(static_cast<int>(keyCode), controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
 		}
 
 		return s_inputs[controllerIndex][(int)keyCode].released;
+#endif
 	}
 
 	/**
@@ -244,6 +260,9 @@ public:
 		{
 			return false;
 		}
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_any_key_down(controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
@@ -256,6 +275,7 @@ public:
 			}
 		}
 		return false;
+#endif
 	}
 
 	/**
@@ -268,6 +288,9 @@ public:
 		{
 			return false;
 		}
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_any_key(controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
@@ -280,6 +303,7 @@ public:
 			}
 		}
 		return false;
+#endif
 	}
 
 	/**
@@ -292,6 +316,9 @@ public:
 		{
 			return false;
 		}
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_any_key_up(controllerIndex) != 0;
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return false;
@@ -304,6 +331,7 @@ public:
 			}
 		}
 		return false;
+#endif
 	}
 
 	/**
@@ -317,12 +345,17 @@ public:
 			return Vector2(0);
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		const bz_input_vec2 value = bz_input_get_left_joystick(controllerIndex);
+		return Vector2(value.x, value.y);
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return Vector2(0);
 		}
 
 		return leftJoystick[controllerIndex];
+#endif
 	}
 
 	/**
@@ -336,12 +369,17 @@ public:
 			return Vector2(0);
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		const bz_input_vec2 value = bz_input_get_right_joystick(controllerIndex);
+		return Vector2(value.x, value.y);
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return Vector2(0);
 		}
 
 		return rightJoystick[controllerIndex];
+#endif
 	}
 
 	/**
@@ -355,12 +393,16 @@ public:
 			return 0;
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_get_left_trigger(controllerIndex);
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return 0;
 		}
 
 		return triggers[controllerIndex].x;
+#endif
 	}
 
 	/**
@@ -374,12 +416,16 @@ public:
 			return 0;
 		}
 
+#if defined(BONES_ZIG_INPUTS)
+		return bz_input_get_right_trigger(controllerIndex);
+#else
 		if (controllerIndex < 0 || controllerIndex >= MAX_CONTROLLER)
 		{
 			return 0;
 		}
 
 		return triggers[controllerIndex].y;
+#endif
 	}
 
 	/**
@@ -430,16 +476,20 @@ public:
 	static float mouseWheel;
 
 private:
+#if !defined(BONES_ZIG_INPUTS)
 	static Vector2 leftJoystick[MAX_CONTROLLER];
 	static Vector2 rightJoystick[MAX_CONTROLLER];
 	static Vector2 triggers[MAX_CONTROLLER];
+#endif
 	friend class Engine;
 
+#if !defined(BONES_ZIG_INPUTS)
 	struct TouchScreen
 	{
 		std::vector<Touch> touches;
 		std::vector<bool> updated;
 	};
+#endif
 
 	/**
 	* @brief [Internal] Init input system
@@ -484,11 +534,15 @@ private:
 	*/
 	static void SetInputPressed(const KeyCode keyCode, const int controllerIndex)
 	{
+#if defined(BONES_ZIG_INPUTS)
+		bz_input_set_key(static_cast<int>(keyCode), 1, controllerIndex);
+#else
 		if (!s_inputs[controllerIndex][(int)keyCode].held)
 		{
 			s_inputs[controllerIndex][(int)keyCode].pressed = true;
 			s_inputs[controllerIndex][(int)keyCode].held = true;
 		}
+#endif
 	}
 
 	/**
@@ -496,8 +550,12 @@ private:
 	*/
 	static void SetInputReleased(const KeyCode keyCode, const int controllerIndex)
 	{
+#if defined(BONES_ZIG_INPUTS)
+		bz_input_set_key(static_cast<int>(keyCode), 0, controllerIndex);
+#else
 		s_inputs[controllerIndex][(int)keyCode].released = true;
 		s_inputs[controllerIndex][(int)keyCode].held = false;
+#endif
 	}
 
 	/**
@@ -505,13 +563,19 @@ private:
 	*/
 	static void SetInputInactive(const KeyCode keyCode, const int controllerIndex)
 	{
+#if defined(BONES_ZIG_INPUTS)
+		bz_input_set_key_inactive(static_cast<int>(keyCode), controllerIndex);
+#else
 		s_inputs[controllerIndex][(int)keyCode].pressed = false;
 		s_inputs[controllerIndex][(int)keyCode].released = false;
+#endif
 	}
 
 	static bool s_hidedMouse;
 	static Input s_inputs[MAX_CONTROLLER][INPUT_COUNT];
 	static std::map<int, Input*> s_keyMap[MAX_CONTROLLER];
 	static std::map<int, Input*> s_buttonMap[MAX_CONTROLLER];
+#if !defined(BONES_ZIG_INPUTS)
 	static std::vector<TouchScreen*> screens;
+#endif
 };

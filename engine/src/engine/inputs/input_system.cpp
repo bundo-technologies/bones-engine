@@ -37,20 +37,27 @@ Vector2 InputSystem::mousePosition = Vector2(); // TODO : use a Vector2Int
 Vector2 InputSystem::mouseSpeed = Vector2();
 Vector2 InputSystem::mouseSpeedRaw = Vector2();
 
+#if !defined(BONES_ZIG_INPUTS)
 Vector2 InputSystem::leftJoystick[MAX_CONTROLLER];
 Vector2 InputSystem::rightJoystick[MAX_CONTROLLER];
 Vector2 InputSystem::triggers[MAX_CONTROLLER];
+#endif
 Input InputSystem::s_inputs[MAX_CONTROLLER][INPUT_COUNT];
 float InputSystem::mouseWheel = 0;
 bool InputSystem::s_hidedMouse = false;
 std::map<int, Input*> InputSystem::s_keyMap[MAX_CONTROLLER];
 std::map<int, Input*> InputSystem::s_buttonMap[MAX_CONTROLLER];
+#if !defined(BONES_ZIG_INPUTS)
 std::vector<InputSystem::TouchScreen*> InputSystem::screens;
+#endif
 bool InputSystem::s_blockGameInput = false;
 
 void InputSystem::Init()
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
+#if defined(BONES_ZIG_INPUTS)
+	bz_input_init();
+#endif
 	for (int controllerIndex = 0; controllerIndex < MAX_CONTROLLER; controllerIndex++)
 	{
 		s_keyMap[controllerIndex] = std::map<int, Input*>();
@@ -94,29 +101,51 @@ void InputSystem::ShowMouse()
 int InputSystem::GetTouchScreenCount()
 {
 	STACK_DEBUG_OBJECT(STACK_LOW_PRIORITY);
+#if defined(BONES_ZIG_INPUTS)
+	return bz_input_touch_screen_count();
+#else
 	return static_cast<int>(screens.size());
+#endif
 }
 
 int InputSystem::GetTouchCount(const int screenIndex)
 {
 	STACK_DEBUG_OBJECT(STACK_LOW_PRIORITY);
+#if defined(BONES_ZIG_INPUTS)
+	return bz_input_touch_count(screenIndex);
+#else
 	const int screenCount = static_cast<int>(screens.size());
 
 	if (screenCount <= screenIndex)
 		return 0;
 
 	return static_cast<int>(screens[screenIndex]->touches.size());
+#endif
 }
 
 Touch InputSystem::GetTouch(const int touchIndex, const int screenIndex)
 {
 	STACK_DEBUG_OBJECT(STACK_LOW_PRIORITY);
+#if defined(BONES_ZIG_INPUTS)
+	bz_input_touch raw;
+	if (!bz_input_get_touch(touchIndex, screenIndex, &raw))
+		return Touch();
+
+	Touch touch;
+	touch.position = Vector2Int(raw.position.x, raw.position.y);
+	touch.startPosition = Vector2Int(raw.start_position.x, raw.start_position.y);
+	touch.fingerId = raw.finger_id;
+	touch.pressed = raw.pressed != 0;
+	touch.held = raw.held != 0;
+	return touch;
+#else
 	const int screenCount = static_cast<int>(screens.size());
 
 	if (screenCount <= screenIndex || screens[screenIndex]->touches.size() <= touchIndex)
 		return Touch();
 
 	return screens[screenIndex]->touches[touchIndex];
+#endif
 }
 
 void InputSystem::UpdateControllers()
@@ -124,6 +153,39 @@ void InputSystem::UpdateControllers()
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
 	SCOPED_PROFILER("InputSystem::UpdateControllers", scopeBenchmark);
 
+#if defined(BONES_ZIG_INPUTS)
+	for (int controllerIndex = 0; controllerIndex < MAX_CONTROLLER; controllerIndex++)
+	{
+		const InputPad pad = CrossGetInputPad(controllerIndex);
+
+		// Flatten the platform button map into KeyCode values: the Zig core
+		// only needs the list of buttons currently held.
+		int heldCodes[INPUT_COUNT];
+		size_t heldCount = 0;
+
+#if defined(__PS3__) // For system that return a single int for buttons
+		const auto mapE = s_buttonMap[controllerIndex].end();
+		for (auto mapB = s_buttonMap[controllerIndex].begin(); mapB != mapE; ++mapB)
+		{
+			if ((pad.buttons & mapB->first) && heldCount < INPUT_COUNT)
+				heldCodes[heldCount++] = static_cast<int>(mapB->second->code);
+		}
+#else // For system that return a map of buttons
+		const auto pressedButtonsEnd = pad.pressedButtons.end();
+		for (auto pressedButtonsBeg = pad.pressedButtons.begin(); pressedButtonsBeg != pressedButtonsEnd; ++pressedButtonsBeg)
+		{
+			if (!pressedButtonsBeg->second)
+				continue;
+			const auto mapped = s_buttonMap[controllerIndex].find(pressedButtonsBeg->first);
+			if (mapped != s_buttonMap[controllerIndex].end() && heldCount < INPUT_COUNT)
+				heldCodes[heldCount++] = static_cast<int>(mapped->second->code);
+		}
+#endif
+
+		bz_input_update_controller(controllerIndex, pad.lx, pad.ly, pad.rx, pad.ry,
+			pad.leftTrigger, pad.rightTrigger, heldCodes, heldCount);
+	}
+#else
 	for (int controllerIndex = 0; controllerIndex < MAX_CONTROLLER; controllerIndex++)
 	{
 		InputPad pad = CrossGetInputPad(controllerIndex);
@@ -192,6 +254,7 @@ void InputSystem::UpdateControllers()
 		}
 #endif
 	}
+#endif
 }
 
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
@@ -274,11 +337,21 @@ void InputSystem::Read(const SDL_Event& event)
 			xSpeedRaw = static_cast<int>(event.motion.xrel);
 			ySpeedRaw = static_cast<int>(-event.motion.yrel);
 		}
+#if defined(BONES_ZIG_INPUTS)
+		bz_input_set_mouse_position(mousePosition.x, mousePosition.y);
+		bz_input_add_mouse_speed(xSpeed, ySpeed);
+		bz_input_add_mouse_speed_raw(static_cast<float>(xSpeedRaw), static_cast<float>(ySpeedRaw));
+		const bz_input_vec2 zigSpeed = bz_input_get_mouse_speed();
+		const bz_input_vec2 zigSpeedRaw = bz_input_get_mouse_speed_raw();
+		mouseSpeed = Vector2(zigSpeed.x, zigSpeed.y);
+		mouseSpeedRaw = Vector2(zigSpeedRaw.x, zigSpeedRaw.y);
+#else
 		mouseSpeed.x += xSpeed;
 		mouseSpeed.y += ySpeed;
 
 		mouseSpeedRaw.x += static_cast<float>(xSpeedRaw);
 		mouseSpeedRaw.y += static_cast<float>(ySpeedRaw);
+#endif
 
 		break;
 	}
@@ -356,7 +429,12 @@ void InputSystem::Read(const SDL_Event& event)
 	}
 
 	case SDL_EVENT_MOUSE_WHEEL:
+#if defined(BONES_ZIG_INPUTS)
+		bz_input_add_mouse_wheel(event.wheel.y);
+		mouseWheel = bz_input_get_mouse_wheel();
+#else
 		mouseWheel += event.wheel.y;
+#endif
 		break;
 	}
 
@@ -368,6 +446,18 @@ void InputSystem::Read()
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 	SCOPED_PROFILER("InputSystem::Read", scopeBenchmark);
 
+#if defined(BONES_ZIG_INPUTS)
+	const std::vector<TouchRaw> touchesRaw = CrossUpdateTouch();
+	for (const TouchRaw& touchRaw : touchesRaw)
+	{
+		bz_input_touch_update(touchRaw.screenIndex, touchRaw.fingerId, touchRaw.position.x, touchRaw.position.y);
+	}
+	// Ends the frame: drops stale touches and refreshes the touch-derived
+	// mouse position.
+	bz_input_touch_end_frame();
+	const bz_input_vec2 zigMouse = bz_input_get_mouse_position();
+	mousePosition = Vector2(zigMouse.x, zigMouse.y);
+#else
 	const size_t screenCount = screens.size();
 	const std::vector<TouchRaw> touchesRaw = CrossUpdateTouch();
 	const size_t touchesRawCount = touchesRaw.size();
@@ -446,6 +536,7 @@ void InputSystem::Read()
 			}
 		}
 	}
+#endif
 
 	UpdateControllers();
 }
@@ -458,6 +549,9 @@ void InputSystem::ClearInputs()
 
 	SCOPED_PROFILER("InputSystem::ClearInputs", scopeBenchmark);
 
+#if defined(BONES_ZIG_INPUTS)
+	bz_input_clear_frame();
+#else
 	for (int controllerIndex = 0; controllerIndex < MAX_CONTROLLER; controllerIndex++)
 	{
 		for (int i = 0; i < INPUT_COUNT; i++)
@@ -465,6 +559,7 @@ void InputSystem::ClearInputs()
 			SetInputInactive(static_cast<KeyCode>(i), controllerIndex);
 		}
 	}
+#endif
 
 	mouseSpeed.x = 0;
 	mouseSpeed.y = 0;

@@ -12,6 +12,10 @@
 #include <engine/api.h>
 #include <engine/math/vector3.h>
 
+#if defined(BONES_ZIG_TOOLS)
+#include "../../../zig/tools.h"
+#endif
+
 class Transform;
 class GameObject;
 
