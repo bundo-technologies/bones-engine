@@ -127,6 +127,12 @@ the unit tests are not compiled; `--unit-tests` then exits with an error. The
 suite covers the engine, the renderer contract and the editor core (commands,
 selection, debug history and GameObject moves).
 
+The Zig modules under `engine/zig` have their own unit tests:
+
+```sh
+zig build zig-tests
+```
+
 For a headless scene check, run the editor with `--scene-smoke` from `zig-out/bin`. It runs the unit tests, creates a temporary project, loads its start scene, draws it and exits:
 
 ```sh

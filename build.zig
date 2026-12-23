@@ -568,4 +568,29 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     run_step.dependOn(&run_cmd.step);
+
+    // Unit tests of every Zig module under engine/zig (math, fs, ...). The
+    // directory is walked at configure time, like the source directories.
+    const zig_tests = b.step("zig-tests", "Run the Zig unit tests of engine/zig");
+    {
+        const io = b.graph.io;
+        var dir = std.Io.Dir.cwd().openDir(io, "engine/zig", .{ .iterate = true }) catch @panic("engine/zig is missing");
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch @panic("failed to list engine/zig")) |entry| {
+            if (entry.kind != .file) continue;
+            if (!std.mem.endsWith(u8, entry.name, ".zig")) continue;
+            // Generated data modules are imported by the tests, not roots.
+            if (std.mem.endsWith(u8, entry.name, "_golden.zig")) continue;
+            const test_mod = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+                .root_source_file = b.path(b.fmt("engine/zig/{s}", .{entry.name})),
+                .link_libc = true,
+            });
+            const test_step = b.addTest(.{ .root_module = test_mod });
+            const run_test = b.addRunArtifact(test_step);
+            zig_tests.dependOn(&run_test.step);
+        }
+    }
 }
