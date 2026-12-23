@@ -31,6 +31,10 @@
 #include <engine/missing_script.h>
 #include "scene.h"
 
+#if defined(BONES_ZIG_SCENE)
+#include "../../../zig/scene.h"
+#endif
+
 #if defined(EDITOR)
 #include <fstream>
 #include <filesystem>
@@ -56,7 +60,69 @@ static bool s_isLoadingScene = false;
 std::unordered_map<uint64_t, uint64_t> SceneManager::idRedirection;
 std::vector<std::shared_ptr<GameObject>> SceneManager::tempGameobjects;
 std::vector<std::shared_ptr<Component>> SceneManager::tempComponents;
+
+#if defined(BONES_ZIG_SCENE)
+namespace
+{
+	uint64_t SceneFileId(const std::shared_ptr<Scene>& scene)
+	{
+		const uint64_t id = scene->GetFileId();
+		// -1 means "no file id yet" (unsaved scene): do not let all unsaved
+		// scenes share the same lookup key.
+		return id == static_cast<uint64_t>(-1) ? 0 : id;
+	}
+}
+
+uint32_t SceneManager::EnsureSceneHandle(const std::shared_ptr<Scene>& scene)
+{
+	if (!scene)
+		return 0;
+
+	if (scene->m_zigSceneHandle != 0)
+	{
+		if (bz_scene_is_valid(scene->m_zigSceneHandle))
+			return scene->m_zigSceneHandle;
+		scene->m_zigSceneHandle = 0;
+	}
+
+	const uint64_t id = SceneFileId(scene);
+	uint32_t handle = id != 0 ? bz_scene_find_by_id(id) : 0;
+	if (handle == 0)
+	{
+		std::string name;
+		if (scene->m_file)
+			name = scene->m_file->GetFileName();
+		handle = bz_scene_register(id, name.data(), name.size());
+	}
+	scene->m_zigSceneHandle = handle;
+	return handle;
+}
+
+void SceneManager::ReleaseSceneHandle(const std::shared_ptr<Scene>& scene)
+{
+	if (!scene || scene->m_zigSceneHandle == 0)
+		return;
+	bz_scene_unregister(scene->m_zigSceneHandle);
+	scene->m_zigSceneHandle = 0;
+}
+
+void SceneManager::SetOpenedScene(const std::shared_ptr<Scene>& _openedScene)
+{
+	if (s_openedScene != _openedScene)
+		ReleaseSceneHandle(s_openedScene);
+	s_openedScene = _openedScene;
+	bz_scene_set_current(EnsureSceneHandle(_openedScene));
+}
+#endif
+
 #if defined(EDITOR)
+
+#if defined(BONES_ZIG_SCENE)
+bool SceneManager::IsSceneDirty()
+{
+	return bz_scene_is_dirty();
+}
+#endif
 
 void SceneManager::SetIsSceneDirty(bool value)
 {
@@ -64,7 +130,11 @@ void SceneManager::SetIsSceneDirty(bool value)
 
 	if (GameplayManager::GetGameState() == GameState::Stopped)
 	{
+#if defined(BONES_ZIG_SCENE)
+		bz_scene_set_dirty(value);
+#else
 		s_sceneModified = value;
+#endif
 		Window::UpdateWindowTitle();
 	}
 }
@@ -324,6 +394,9 @@ std::shared_ptr<Component> SceneManager::FindComponentByIdAdvanced(const uint64_
 void SceneManager::LoadScene(const std::shared_ptr<Scene>& scene)
 {
 	s_nextSceneToLoad = scene;
+#if defined(BONES_ZIG_SCENE)
+	bz_scene_set_start(EnsureSceneHandle(scene));
+#endif
 }
 
 void SceneManager::CreateObjectsFromJson(const nlohmann::ordered_json& jsonData, bool createNewIds, std::shared_ptr<GameObject>* rootGameObject)
@@ -606,7 +679,11 @@ void SceneManager::ClearOpenedSceneFile()
 	if (s_openedScene)
 	{
 		s_openedScene->m_fileReferenceList.clear();
+#if defined(BONES_ZIG_SCENE)
+		SetOpenedScene(nullptr);
+#else
 		s_openedScene.reset();
+#endif
 	}
 }
 
@@ -634,7 +711,7 @@ bool SceneManager::OnQuit(DialogMode dialogMode)
 	}
 	else
 	{
-		if (s_sceneModified)
+		if (IsSceneDirty())
 		{
 			// Ask if the user wants to save the scene or not if the quit the scene
 			const DialogResult result = EditorUI::OpenDialog("The Scene Has Been Modified", "Do you want to save?", DialogType::Dialog_Type_YES_NO_CANCEL);
@@ -729,12 +806,18 @@ void SceneManager::LoadSceneInternal(const ordered_json& jsonData, const ordered
 	}
 	//#endif
 
+#if defined(BONES_ZIG_SCENE)
+	bz_scene_notify_changed();
+#endif
 	s_onSceneChangedEvent.Trigger();
 }
 
 void SceneManager::LoadSceneInternal(std::shared_ptr<Scene> scene, DialogMode dialogMode)
 {
 	s_nextSceneToLoad = nullptr;
+#if defined(BONES_ZIG_SCENE)
+	bz_scene_set_start(0);
+#endif
 
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
@@ -758,7 +841,11 @@ void SceneManager::LoadSceneInternal(std::shared_ptr<Scene> scene, DialogMode di
 #endif
 
 	ClearOpenedSceneFile();
+#if defined(BONES_ZIG_SCENE)
+	SetOpenedScene(scene);
+#else
 	s_openedScene = scene;
+#endif
 
 	// Read scene data
 	const std::string jsonString = scene->ReadString();
@@ -852,7 +939,12 @@ void SceneManager::ClearScene()
 	Window::UpdateWindowTitle();
 
 	if (!s_isLoadingScene)
+	{
+#if defined(BONES_ZIG_SCENE)
+		bz_scene_notify_changed();
+#endif
 		s_onSceneChangedEvent.Trigger();
+	}
 }
 
 void SceneManager::CreateEmptyScene()

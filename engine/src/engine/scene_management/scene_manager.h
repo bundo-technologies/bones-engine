@@ -51,10 +51,14 @@ public:
 	/**
 	 * @brief [Internal & Editor only] Get if the scene has been modified
 	 */
+#if defined(BONES_ZIG_SCENE)
+	[[nodiscard]] API static bool IsSceneDirty();
+#else
 	[[nodiscard]] API static inline bool IsSceneDirty()
 	{
 		return s_sceneModified;
 	}
+#endif
 
 	/**
 	 * @brief [Internal & Editor only] Set if the scene has been modified
@@ -148,10 +152,26 @@ private:
 	/**
 	* @brief [Internal] Set opened scene
 	*/
+#if defined(BONES_ZIG_SCENE)
+	static void SetOpenedScene(const std::shared_ptr<Scene>& _openedScene);
+#else
 	static inline void SetOpenedScene(const std::shared_ptr<Scene>& _openedScene)
 	{
 		s_openedScene = _openedScene;
 	}
+#endif
+
+#if defined(BONES_ZIG_SCENE)
+	/**
+	* @brief [Internal] Register a scene in the Zig registry and return its handle
+	*/
+	static uint32_t EnsureSceneHandle(const std::shared_ptr<Scene>& scene);
+
+	/**
+	* @brief [Internal] Unregister a scene from the Zig registry
+	*/
+	static void ReleaseSceneHandle(const std::shared_ptr<Scene>& scene);
+#endif
 
 	static void ClearOpenedSceneFile();
 

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include <engine/api.h>
 #include <engine/file_system/file_reference.h>
 
@@ -16,10 +18,18 @@ class API Scene : public FileReference
 {
 public:
 	Scene();
+	~Scene();
 
 protected:
 	friend class ProjectManager;
 	friend class SceneManager;
+
+#if defined(BONES_ZIG_SCENE)
+	/**
+	* @brief Opaque handle in the Zig scene registry (engine/zig/scene.zig)
+	*/
+	uint32_t m_zigSceneHandle = 0;
+#endif
 
 	std::vector<std::shared_ptr<FileReference>> m_fileReferenceList;
 

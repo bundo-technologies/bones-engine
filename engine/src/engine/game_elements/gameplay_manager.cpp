@@ -22,6 +22,14 @@
 #include <engine/asset_management/asset_manager.h>
 #include <engine/game_elements/component_manager.h>
 
+#if defined(BONES_ZIG_GAMEPLAY)
+#define BZ_GP_GET_STATE() (static_cast<GameState>(bz_gp_get_game_state()))
+#define BZ_GP_SET_STATE(value) bz_gp_set_game_state(static_cast<BzGameState>(value))
+#else
+#define BZ_GP_GET_STATE() (s_gameState)
+#define BZ_GP_SET_STATE(value) (s_gameState = (value))
+#endif
+
 int GameplayManager::gameObjectCount = 0;
 bool GameplayManager::componentsListDirty = true;
 bool GameplayManager::componentsInitListDirty = true;
@@ -36,13 +44,15 @@ std::weak_ptr<Component> GameplayManager::s_lastUpdatedComponent;
 Event<> GameplayManager::s_OnPlayEvent;
 Event<> GameplayManager::s_OnGameStateChangedEvent;
 
+#if !defined(BONES_ZIG_GAMEPLAY)
 GameState GameplayManager::s_gameState = GameState::Stopped;
+#endif
 
 std::unordered_map<size_t, std::unique_ptr<BaseComponentList>> ComponentManager::componentLists;
 
 void GameplayManager::Stop()
 {
-	const GameState previousState = s_gameState;
+	const GameState previousState = BZ_GP_GET_STATE();
 
 	s_lastUpdatedComponent.reset();
 	componentsToDestroy.clear();
@@ -57,10 +67,14 @@ void GameplayManager::Stop()
 #endif
 	componentsListDirty = true;
 	componentsInitListDirty = true;
-	s_gameState = GameState::Stopped;
+#if defined(BONES_ZIG_GAMEPLAY)
+	bz_gp_object_destroy_queue_clear();
+	bz_gp_component_destroy_queue_clear();
+#endif
+	BZ_GP_SET_STATE(GameState::Stopped);
 	s_OnPlayEvent.UnbindAll();;
 
-	if (previousState != s_gameState)
+	if (previousState != BZ_GP_GET_STATE())
 		s_OnGameStateChangedEvent.Trigger();
 }
 
@@ -91,39 +105,39 @@ void GameplayManager::SetGameState(GameState newGameState, bool restoreScene)
 {
 	STACK_DEBUG_OBJECT(STACK_HIGH_PRIORITY);
 
-	const GameState previousState = s_gameState;
+	const GameState previousState = BZ_GP_GET_STATE();
 
 #if defined(EDITOR)
-	if (newGameState == GameState::Playing && s_gameState == GameState::Stopped) // Start game
+	if (newGameState == GameState::Playing && BZ_GP_GET_STATE() == GameState::Stopped) // Start game
 	{
-		s_gameState = GameState::Starting;
+		BZ_GP_SET_STATE(GameState::Starting);
 		SceneManager::SaveScene(SaveSceneType::SaveSceneForPlayState);
 		SceneManager::RestoreScene();
-		s_gameState = newGameState;
+		BZ_GP_SET_STATE(newGameState);
 		s_OnPlayEvent.Trigger();
 		Time::Reset();
 	}
-	else if (newGameState == GameState::Stopped && s_gameState != GameState::Stopped) // Stop game
+	else if (newGameState == GameState::Stopped && BZ_GP_GET_STATE() != GameState::Stopped) // Stop game
 	{
 		CommandManager::ClearInGameCommands();
-		s_gameState = newGameState;
+		BZ_GP_SET_STATE(newGameState);
 		if (restoreScene)
 			SceneManager::RestoreScene();
 
 		AssetManager::ReloadAllMaterials();
 	}
-	else if ((newGameState == GameState::Paused && s_gameState == GameState::Playing) ||
-		(newGameState == GameState::Playing && s_gameState == GameState::Paused)) // Pause / UnPause
+	else if ((newGameState == GameState::Paused && BZ_GP_GET_STATE() == GameState::Playing) ||
+		(newGameState == GameState::Playing && BZ_GP_GET_STATE() == GameState::Paused)) // Pause / UnPause
 	{
-		s_gameState = newGameState;
+		BZ_GP_SET_STATE(newGameState);
 	}
-	else if ((newGameState == GameState::Paused && s_gameState == GameState::Paused)) // UnPause
+	else if ((newGameState == GameState::Paused && BZ_GP_GET_STATE() == GameState::Paused)) // UnPause
 	{
-		s_gameState = GameState::Playing;
+		BZ_GP_SET_STATE(GameState::Playing);
 	}
 	else 
 	{
-		s_gameState = newGameState;
+		BZ_GP_SET_STATE(newGameState);
 	}
 
 	if (auto menu = Editor::s_lastFocusedGameMenu.lock())
@@ -131,10 +145,10 @@ void GameplayManager::SetGameState(GameState newGameState, bool restoreScene)
 		std::dynamic_pointer_cast<GameMenu>(menu)->needUpdateCamera = true;
 	}
 #else
-	s_gameState = newGameState;
+	BZ_GP_SET_STATE(newGameState);
 #endif
 
-	if (previousState != s_gameState)
+	if (previousState != BZ_GP_GET_STATE())
 		s_OnGameStateChangedEvent.Trigger();
 }
 

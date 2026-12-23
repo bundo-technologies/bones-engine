@@ -15,15 +15,20 @@
 #include <engine/event_system/event_system.h>
 #include <bitset>
 
+#if defined(BONES_ZIG_GAMEPLAY)
+#include "../../../zig/gameplay.h"
+#endif
+
 class GameObject;
 class Component;
 
+// Values must match BzGameState in engine/zig/gameplay.h.
 enum class GameState
 {
-	Stopped,
-	Paused,
-	Starting,
-	Playing
+	Stopped = 0,
+	Paused = 1,
+	Starting = 2,
+	Playing = 3
 };
 
 class GameplayManager
@@ -98,7 +103,11 @@ public:
 	*/
 	[[nodiscard]] static inline GameState GetGameState()
 	{
+#if defined(BONES_ZIG_GAMEPLAY)
+		return static_cast<GameState>(bz_gp_get_game_state());
+#else
 		return s_gameState;
+#endif
 	}
 
 	/**
@@ -131,7 +140,8 @@ private:
 	static Event<> s_OnPlayEvent;
 	static Event<> s_OnGameStateChangedEvent;
 
+#if !defined(BONES_ZIG_GAMEPLAY)
 	static GameState s_gameState;
-
+#endif
 };
 

@@ -10,7 +10,24 @@
 #include <engine/event_system/event_system.h>
 #include <engine/debug/performance.h>
 
+#if defined(BONES_ZIG_GAMEPLAY)
+#include "../../../zig/gameplay.h"
+#endif
+
 class ComponentManager;
+
+#if defined(BONES_ZIG_GAMEPLAY)
+/**
+* @brief Bridge between the C++ shared_ptr components and the opaque handles
+* of the Zig gameplay core. The registry does not own the components.
+*/
+namespace ComponentZig
+{
+	uint32_t RegisterComponent(const std::shared_ptr<Component>& component, size_t typeId);
+	void UnregisterComponent(const std::shared_ptr<Component>& component);
+	std::shared_ptr<Component> ResolveComponent(uint32_t handle);
+}
+#endif
 
 class API BaseComponentList
 {
@@ -96,6 +113,9 @@ public:
 	*/
 	void RemoveComponent(const std::shared_ptr<Component>& component)
 	{
+#if defined(BONES_ZIG_GAMEPLAY)
+		ComponentZig::UnregisterComponent(component);
+#endif
 		const size_t sharedCount = shared_components.size();
 		for (size_t i = 0; i < sharedCount; ++i)
 		{
@@ -106,6 +126,7 @@ public:
 			}
 		}
 
+#if !defined(BONES_ZIG_GAMEPLAY)
 		const size_t sharedInitCount = componentsToInit.size();
 		for (size_t i = 0; i < sharedInitCount; ++i)
 		{
@@ -115,6 +136,7 @@ public:
 				break;
 			}
 		}
+#endif
 	}
 
 	/**
@@ -122,6 +144,37 @@ public:
 	*/
 	void InitComponents()
 	{
+#if defined(BONES_ZIG_GAMEPLAY)
+		const uint64_t typeId = static_cast<uint64_t>(typeid(T).hash_code());
+		// Snapshot the count: components created by Start() are initialised on
+		// the next frame, like the legacy componentsToInit loop.
+		const uint32_t initialCount = bz_gp_component_count_for_type(typeId);
+		for (uint32_t i = 0; i < initialCount;)
+		{
+			if (i >= bz_gp_component_count_for_type(typeId))
+				break;
+
+			const uint32_t handle = bz_gp_component_at_type(typeId, i);
+			const std::shared_ptr<Component> component = ComponentZig::ResolveComponent(handle);
+			if (!component)
+			{
+				i++;
+				continue;
+			}
+
+			bz_gp_component_set_enabled(handle, component->IsEnabled());
+			if (!bz_gp_component_get_started(handle) && IsComponentLocalActive(component) && bz_gp_component_get_enabled(handle))
+			{
+				bz_gp_component_set_started(handle, true);
+				component->m_initiated = true;
+				component->Start();
+			}
+			else
+			{
+				i++;
+			}
+		}
+#else
 		size_t componentsToInitCount = componentsToInit.size();
 		for (size_t i = 0; i < componentsToInitCount; i++)
 		{
@@ -137,6 +190,7 @@ public:
 				componentsToInitCount--;
 			}
 		}
+#endif
 	}
 
 	/**
@@ -148,6 +202,27 @@ public:
 		{
 			SCOPED_DYNAMIC_PROFILER(shared_components[0]->GetComponentName(), scopeBenchmark);
 
+#if defined(BONES_ZIG_GAMEPLAY)
+			const uint64_t typeId = static_cast<uint64_t>(typeid(T).hash_code());
+			// New components are updated from the next frame.
+			const uint32_t initialCount = bz_gp_component_count_for_type(typeId);
+			for (uint32_t i = 0; i < initialCount && i < bz_gp_component_count_for_type(typeId); i++)
+			{
+				const uint32_t handle = bz_gp_component_at_type(typeId, i);
+				const std::shared_ptr<Component> component = ComponentZig::ResolveComponent(handle);
+				if (!component)
+					continue;
+
+				bz_gp_component_set_enabled(handle, component->IsEnabled());
+				if (IsComponentLocalActive(component) && bz_gp_component_get_enabled(handle))
+				{
+#if defined(_WIN32) || defined(_WIN64)
+					lastUpdatedComponent = component;
+#endif
+					component->Update();
+				}
+			}
+#else
 			// Use an index and a copy: the game code can create components of the same type during Update (vector reallocation)
 			// New components are updated from the next frame
 			const size_t componentCount = shared_components.size();
@@ -162,6 +237,7 @@ public:
 					component->Update();
 				}
 			}
+#endif
 		}
 	}
 
@@ -385,6 +461,12 @@ std::shared_ptr<Component> ComponentList<T>::CreateComponent()
 
 	const std::shared_ptr<Component> sharedComponentBase = std::dynamic_pointer_cast<Component>(sharedComponent);
 	shared_components.push_back(sharedComponentBase);
+#if defined(BONES_ZIG_GAMEPLAY)
+	const uint32_t zigHandle = ComponentZig::RegisterComponent(sharedComponentBase, typeid(T).hash_code());
+	XASSERT(zigHandle != 0, "[ComponentManager] Failed to register the component in the Zig gameplay core");
+	(void)zigHandle;
+#else
 	componentsToInit.push_back(sharedComponentBase);
+#endif
 	return sharedComponentBase;
 }

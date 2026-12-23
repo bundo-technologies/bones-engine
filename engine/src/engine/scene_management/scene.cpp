@@ -8,8 +8,23 @@
 
 #include <engine/asset_management/asset_manager.h>
 
+#if defined(BONES_ZIG_SCENE)
+#include "../../../zig/scene.h"
+#endif
+
 Scene::Scene()
 {
+}
+
+Scene::~Scene()
+{
+#if defined(BONES_ZIG_SCENE)
+	if (m_zigSceneHandle != 0)
+	{
+		bz_scene_unregister(m_zigSceneHandle);
+		m_zigSceneHandle = 0;
+	}
+#endif
 }
 
 ReflectiveData Scene::GetReflectiveData()
