@@ -18,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <glad/gl.h>
 
@@ -32,6 +33,7 @@
 #include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
+#include <QImage>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -63,7 +65,11 @@
 #include <engine/graphics/camera.h>
 #include <engine/graphics/graphics.h>
 #include <engine/game_elements/gameobject.h>
+#include <engine/graphics/3d_graphics/mesh_renderer.h>
 #include <engine/inputs/input_system.h>
+#if defined(BONES_VULKAN)
+#include <engine/graphics/renderer/renderer_vulkan_scene.h>
+#endif
 
 namespace
 {
@@ -81,6 +87,19 @@ namespace
 	QtEditorWindow* g_window = nullptr;
 	QtEditorViewport* g_viewport = nullptr;
 	QtInputFilter* g_inputFilter = nullptr;
+
+	// Experimental Vulkan viewport: render offscreen with Vulkan, read back to
+	// a QImage and let the widget paint it. OpenGL stays the default path.
+	bool g_vulkanViewport = false;
+	QAction* g_vulkanViewportAction = nullptr;
+	QImage g_vulkanFrame;
+	bool g_vulkanViewportFrameReported = false;
+	bool g_vulkanViewportFailureReported = false;
+#if defined(BONES_VULKAN)
+	std::unique_ptr<VulkanSceneRenderer> g_vulkanSceneRenderer;
+	int g_vulkanSceneWidth = 0;
+	int g_vulkanSceneHeight = 0;
+#endif
 
 	GLADapiproc QtGetProcAddress(const char* name)
 	{
@@ -326,6 +345,11 @@ namespace
 			const int pixelWidth = std::max(1, static_cast<int>(width() * ratio));
 			const int pixelHeight = std::max(1, static_cast<int>(height() * ratio));
 
+			if (g_vulkanViewport && !m_vulkanFrame.isNull() && DrawVulkanFrame(pixelWidth, pixelHeight))
+			{
+				return;
+			}
+
 			const GLuint target = static_cast<GLuint>(defaultFramebufferObject());
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
 			glViewport(0, 0, pixelWidth, pixelHeight);
@@ -356,6 +380,121 @@ namespace
 			glReadBuffer(GL_COLOR_ATTACHMENT0);
 			glBlitFramebuffer(0, 0, cameraWidth, cameraHeight, 0, 0, pixelWidth, pixelHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 			glBindFramebuffer(GL_FRAMEBUFFER, target);
+		}
+
+		static GLuint CompileShader(GLenum type, const char* source)
+		{
+			const GLuint shader = glCreateShader(type);
+			glShaderSource(shader, 1, &source, nullptr);
+			glCompileShader(shader);
+			GLint compiled = 0;
+			glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+			if (compiled != GL_TRUE)
+			{
+				char log[512] = {};
+				glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+				Debug::PrintError(std::string("[QtEditor] Vulkan viewport shader failed: ") + log, true);
+				glDeleteShader(shader);
+				return 0;
+			}
+			return shader;
+		}
+
+		bool InitializeVulkanFramePipeline()
+		{
+			static const char* vertexSource = R"(#version 330 core
+out vec2 vUv;
+void main()
+{
+	vec2 positions[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+	vec2 position = positions[gl_VertexID];
+	// The readback is top-down, OpenGL textures are bottom-up.
+	vUv = vec2(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);
+	gl_Position = vec4(position, 0.0, 1.0);
+})";
+			static const char* fragmentSource = R"(#version 330 core
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D frameTexture;
+void main()
+{
+	fragColor = texture(frameTexture, vUv);
+})";
+
+			const GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, vertexSource);
+			const GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, fragmentSource);
+			if (vertexShader == 0 || fragmentShader == 0)
+				return false;
+
+			m_vulkanProgram = glCreateProgram();
+			glAttachShader(m_vulkanProgram, vertexShader);
+			glAttachShader(m_vulkanProgram, fragmentShader);
+			glLinkProgram(m_vulkanProgram);
+			glDeleteShader(vertexShader);
+			glDeleteShader(fragmentShader);
+
+			GLint linked = 0;
+			glGetProgramiv(m_vulkanProgram, GL_LINK_STATUS, &linked);
+			if (linked != GL_TRUE)
+			{
+				char log[512] = {};
+				glGetProgramInfoLog(m_vulkanProgram, sizeof(log), nullptr, log);
+				Debug::PrintError(std::string("[QtEditor] Vulkan viewport program failed: ") + log, true);
+				glDeleteProgram(m_vulkanProgram);
+				m_vulkanProgram = 0;
+				return false;
+			}
+
+			m_vulkanTextureLocation = glGetUniformLocation(m_vulkanProgram, "frameTexture");
+			glGenVertexArrays(1, &m_vulkanVao);
+			glGenTextures(1, &m_vulkanTexture);
+			glBindTexture(GL_TEXTURE_2D, m_vulkanTexture);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			return true;
+		}
+
+		bool DrawVulkanFrame(const int pixelWidth, const int pixelHeight)
+		{
+			if (m_vulkanProgram == 0 && !InitializeVulkanFramePipeline())
+				return false;
+
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(defaultFramebufferObject()));
+			glViewport(0, 0, pixelWidth, pixelHeight);
+			glDisable(GL_SCISSOR_TEST);
+			glDisable(GL_DEPTH_TEST);
+			glDisable(GL_BLEND);
+			glDisable(GL_CULL_FACE);
+
+			glUseProgram(m_vulkanProgram);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, m_vulkanTexture);
+			if (m_vulkanFrameDirty)
+			{
+				const QImage& image = m_vulkanFrame;
+				glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(image.bytesPerLine() / 4));
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width(), image.height(), 0,
+					GL_RGBA, GL_UNSIGNED_BYTE, image.constBits());
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+				m_vulkanFrameDirty = false;
+			}
+			glUniform1i(m_vulkanTextureLocation, 0);
+			glBindVertexArray(m_vulkanVao);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			glBindVertexArray(0);
+			glUseProgram(0);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			return true;
+		}
+
+		void SetVulkanFrame(const QImage& frame)
+		{
+			m_vulkanFrame = frame;
+			m_vulkanFrameDirty = true;
 		}
 
 		void mousePressEvent(QMouseEvent* event) override
@@ -405,6 +544,14 @@ namespace
 			InputSystem::mouseWheel += static_cast<float>(event->angleDelta().y()) / 120.0f;
 			event->accept();
 		}
+
+	private:
+		QImage m_vulkanFrame;
+		bool m_vulkanFrameDirty = false;
+		GLuint m_vulkanProgram = 0;
+		GLuint m_vulkanVao = 0;
+		GLuint m_vulkanTexture = 0;
+		GLint m_vulkanTextureLocation = -1;
 	};
 
 	class QtEditorWindow : public QMainWindow
@@ -514,6 +661,11 @@ namespace
 			QAction* toggleConsole = m_console->toggleViewAction();
 			toggleConsole->setText("&Console");
 			viewMenu->addAction(toggleConsole);
+			viewMenu->addSeparator();
+			g_vulkanViewportAction = viewMenu->addAction("&Vulkan Viewport (experimental)");
+			g_vulkanViewportAction->setCheckable(true);
+			g_vulkanViewportAction->setChecked(g_vulkanViewport);
+			connect(g_vulkanViewportAction, &QAction::toggled, this, [](bool checked) { g_vulkanViewport = checked; });
 		}
 
 		std::string ChooseDirectory(const QString& title) const
@@ -598,6 +750,78 @@ namespace
 		QByteArray m_defaultState;
 	};
 
+	/**
+	 * @brief Render the current editor scene offscreen with Vulkan and keep the
+	 * readback as a QImage for the viewport paint.
+	 *
+	 * Route (a): one full readback per active viewport frame. This is the
+	 * documented cost of showing a Vulkan frame inside a QOpenGLWidget.
+	 */
+	bool RenderVulkanViewportFrame()
+	{
+#if defined(BONES_VULKAN)
+		if (!g_viewport)
+			return false;
+
+		const std::shared_ptr<Camera> camera = FindEditorCamera();
+		if (!camera)
+			return false;
+
+		const qreal ratio = g_viewport->devicePixelRatioF();
+		const int width = std::max(1, static_cast<int>(g_viewport->width() * ratio));
+		const int height = std::max(1, static_cast<int>(g_viewport->height() * ratio));
+
+		if (!g_vulkanSceneRenderer || width != g_vulkanSceneWidth || height != g_vulkanSceneHeight)
+		{
+			g_vulkanSceneRenderer = std::make_unique<VulkanSceneRenderer>();
+			std::string errorOut;
+			if (!g_vulkanSceneRenderer->Initialize(width, height, errorOut))
+			{
+				Debug::PrintError("[QtEditor] Vulkan viewport initialization failed: " + errorOut, true);
+				g_vulkanSceneRenderer.reset();
+				g_vulkanSceneWidth = 0;
+				g_vulkanSceneHeight = 0;
+				return false;
+			}
+			g_vulkanSceneWidth = width;
+			g_vulkanSceneHeight = height;
+		}
+
+		std::vector<MeshRenderer*> meshRenderers;
+		for (IDrawable* drawable : Graphics::s_orderedIDrawable)
+		{
+			MeshRenderer* meshRenderer = dynamic_cast<MeshRenderer*>(drawable);
+			if (!meshRenderer || !meshRenderer->IsEnabled())
+				continue;
+			if (meshRenderer->GetGameObjectRaw() && !meshRenderer->GetGameObjectRaw()->IsLocalActive())
+				continue;
+			meshRenderers.push_back(meshRenderer);
+		}
+		if (meshRenderers.empty())
+			return false;
+
+		std::string errorOut;
+		if (!g_vulkanSceneRenderer->DrawScene(meshRenderers, *camera, errorOut))
+		{
+			Debug::PrintError("[QtEditor] Vulkan viewport draw failed: " + errorOut, true);
+			return false;
+		}
+
+		std::vector<unsigned char> pixels;
+		if (!g_vulkanSceneRenderer->Readback(pixels, errorOut))
+		{
+			Debug::PrintError("[QtEditor] Vulkan viewport readback failed: " + errorOut, true);
+			return false;
+		}
+
+		const QImage image(pixels.data(), width, height, width * 4, QImage::Format_RGBA8888);
+		g_vulkanFrame = image.copy();
+		return true;
+#else
+		return false;
+#endif
+	}
+
 	void ApplyDarkPalette()
 	{
 		QApplication::setStyle(QStyleFactory::create("Fusion"));
@@ -643,6 +867,12 @@ int QtEditor::Init()
 
 	g_window = new QtEditorWindow();
 	g_viewport = g_window->viewport();
+	g_vulkanViewport = Engine::GetArguments().vulkanViewport;
+	if (g_vulkanViewportAction)
+	{
+		g_vulkanViewportAction->setChecked(g_vulkanViewport);
+	}
+	Debug::Print(std::string("-------- Vulkan viewport: ") + (g_vulkanViewport ? "enabled" : "disabled") + " --------", true);
 	g_window->show();
 	QApplication::processEvents();
 
@@ -677,6 +907,13 @@ void QtEditor::Stop()
 	}
 	g_window = nullptr;
 	g_viewport = nullptr;
+
+#if defined(BONES_VULKAN)
+	g_vulkanSceneRenderer.reset();
+	g_vulkanSceneWidth = 0;
+	g_vulkanSceneHeight = 0;
+#endif
+	g_vulkanFrame = QImage();
 
 	delete g_app;
 	g_app = nullptr;
@@ -727,6 +964,32 @@ void QtEditor::Update()
 	if (camera)
 	{
 		camera->ChangeFrameBufferSize(Vector2Int(width, height));
+	}
+
+	if (g_vulkanViewport)
+	{
+		if (RenderVulkanViewportFrame())
+		{
+			g_viewport->SetVulkanFrame(g_vulkanFrame);
+			if (!g_vulkanViewportFrameReported)
+			{
+				g_vulkanViewportFrameReported = true;
+				Debug::Print("-------- Vulkan viewport frame rendered --------", true);
+			}
+		}
+		else
+		{
+			g_viewport->SetVulkanFrame(QImage());
+			if (!g_vulkanViewportFailureReported)
+			{
+				g_vulkanViewportFailureReported = true;
+				Debug::PrintError("-------- Vulkan viewport frame unavailable, keeping OpenGL --------", true);
+			}
+		}
+	}
+	else
+	{
+		g_viewport->SetVulkanFrame(QImage());
 	}
 
 	g_viewport->update();

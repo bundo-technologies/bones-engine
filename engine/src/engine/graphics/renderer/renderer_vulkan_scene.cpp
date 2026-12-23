@@ -177,11 +177,16 @@ namespace
 	}
 
 	/**
-	 * @brief Convert the OpenGL clip-space convention (-1..1 depth) to Vulkan (0..1).
+	 * @brief Convert the OpenGL clip-space convention to Vulkan.
+	 *
+	 * OpenGL has a -1..1 depth range and a y-up NDC; Vulkan uses 0..1 depth and
+	 * a y-down NDC. The same engine projection matrix is reused, so both axes
+	 * are corrected here.
 	 */
-	glm::mat4 CreateDepthCorrection()
+	glm::mat4 CreateClipCorrection()
 	{
 		glm::mat4 correction(1.0f);
+		correction[1][1] = -1.0f;
 		correction[2][2] = 0.5f;
 		correction[3][2] = 0.5f;
 		return correction;
@@ -197,10 +202,7 @@ struct VulkanSceneRenderer::Impl
 	std::unique_ptr<bones::rhi::Pipeline> pipeline;
 	std::unique_ptr<bones::rhi::CommandList> commandList;
 	std::unique_ptr<bones::rhi::Texture> whiteTexture;
-	std::unique_ptr<bones::rhi::Buffer> frameBuffer;
 	std::unique_ptr<bones::rhi::Buffer> lightBuffer;
-	std::unique_ptr<bones::rhi::Buffer> vertexBuffer;
-	std::unique_ptr<bones::rhi::Buffer> indexBuffer;
 	int width = 0;
 	int height = 0;
 };
@@ -292,17 +294,6 @@ bool VulkanSceneRenderer::Initialize(const int width, const int height, std::str
 		return false;
 	}
 
-	bones::rhi::BufferDesc frameDesc;
-	frameDesc.size = sizeof(FrameUniforms);
-	frameDesc.usage = bones::rhi::BufferUsage::Uniform;
-	frameDesc.debugName = "Vulkan smoke FrameUniforms";
-	m_impl->frameBuffer = m_impl->device->CreateBuffer(frameDesc);
-	if (!m_impl->frameBuffer)
-	{
-		errorOut = "Could not create the Vulkan FrameUniforms buffer";
-		return false;
-	}
-
 	bones::rhi::BufferDesc lightDesc;
 	lightDesc.size = sizeof(LightBlock);
 	lightDesc.usage = bones::rhi::BufferUsage::Uniform;
@@ -352,67 +343,12 @@ bool VulkanSceneRenderer::Initialize(const int width, const int height, std::str
 	return true;
 }
 
-bool VulkanSceneRenderer::DrawScene(MeshRenderer& meshRenderer, Camera& camera, std::string& errorOut)
+bool VulkanSceneRenderer::DrawScene(const std::vector<MeshRenderer*>& meshRenderers, Camera& camera, std::string& errorOut)
 {
 	if (!m_impl->device || !m_impl->pipeline || !m_impl->commandList)
 	{
-		errorOut = "The Vulkan smoke renderer is not initialized";
+		errorOut = "The Vulkan scene renderer is not initialized";
 		return false;
-	}
-
-	const std::shared_ptr<MeshData>& meshData = meshRenderer.GetMeshData();
-	if (!meshData || meshData->GetSubMesh(0) == nullptr)
-	{
-		errorOut = "The smoke mesh has no submesh";
-		return false;
-	}
-
-	const MeshData::SubMesh& subMesh = *meshData->GetSubMesh(0);
-	std::vector<float> vertices;
-	std::vector<uint32_t> indices;
-	if (!BuildCanonicalVertices(subMesh, vertices, errorOut))
-		return false;
-	if (!BuildIndices(subMesh, indices) || indices.empty())
-	{
-		errorOut = "The smoke mesh has no usable indices";
-		return false;
-	}
-
-	bones::rhi::BufferDesc vertexBufferDesc;
-	vertexBufferDesc.size = vertices.size() * sizeof(float);
-	vertexBufferDesc.usage = bones::rhi::BufferUsage::Vertex;
-	m_impl->vertexBuffer = m_impl->device->CreateBuffer(vertexBufferDesc, vertices.data());
-	if (!m_impl->vertexBuffer)
-	{
-		errorOut = "Could not create the Vulkan smoke vertex buffer";
-		return false;
-	}
-
-	bones::rhi::BufferDesc indexBufferDesc;
-	indexBufferDesc.size = indices.size() * sizeof(uint32_t);
-	indexBufferDesc.usage = bones::rhi::BufferUsage::Index;
-	m_impl->indexBuffer = m_impl->device->CreateBuffer(indexBufferDesc, indices.data());
-	if (!m_impl->indexBuffer)
-	{
-		errorOut = "Could not create the Vulkan smoke index buffer";
-		return false;
-	}
-
-	const glm::mat4 model = meshRenderer.GetTransformRaw()->GetTransformationMatrix();
-	const glm::mat4 mvp = CreateDepthCorrection() * camera.m_viewProjectionMatrix * model;
-	const glm::mat4 normalMatrix = glm::mat4(glm::transpose(glm::inverse(glm::mat3(model))));
-
-	const std::shared_ptr<Material> material = meshRenderer.GetMaterial(0);
-	FrameUniforms frameUniforms;
-	frameUniforms.MVP = mvp;
-	frameUniforms.model = model;
-	frameUniforms.normalMatrix = normalMatrix;
-	if (material)
-	{
-		const RGBA& materialColor = material->GetColor().GetRGBA();
-		frameUniforms.color = glm::vec4(materialColor.r, materialColor.g, materialColor.b, materialColor.a);
-		frameUniforms.tiling = glm::vec2(material->GetTiling().x, material->GetTiling().y);
-		frameUniforms.offset = glm::vec2(material->GetOffset().x, material->GetOffset().y);
 	}
 
 	glm::vec3 ambient(0.0f);
@@ -425,7 +361,6 @@ bool VulkanSceneRenderer::DrawScene(MeshRenderer& meshRenderer, Camera& camera, 
 		const RGBA& color = light->color.GetRGBA();
 		ambient += glm::vec3(color.r, color.g, color.b) * light->GetIntensity();
 	}
-	frameUniforms.ambientLight = glm::vec4(ambient, 0.0f);
 
 	LightBlock lightBlock;
 	int directionalCount = 0;
@@ -446,9 +381,100 @@ bool VulkanSceneRenderer::DrawScene(MeshRenderer& meshRenderer, Camera& camera, 
 		directionalCount++;
 	}
 	lightBlock.usedLightCounts = glm::ivec4(0, 0, directionalCount, 0);
-
-	m_impl->device->UpdateBuffer(*m_impl->frameBuffer, &frameUniforms, sizeof(frameUniforms));
 	m_impl->device->UpdateBuffer(*m_impl->lightBuffer, &lightBlock, sizeof(lightBlock));
+
+	struct DrawData
+	{
+		std::unique_ptr<bones::rhi::Buffer> vertexBuffer;
+		std::unique_ptr<bones::rhi::Buffer> indexBuffer;
+		std::unique_ptr<bones::rhi::Buffer> frameBuffer;
+		uint32_t indexCount = 0;
+	};
+	// The buffers must outlive the submission, so keep them until WaitIdle.
+	std::vector<DrawData> draws;
+
+	for (MeshRenderer* meshRenderer : meshRenderers)
+	{
+		if (!meshRenderer || !meshRenderer->IsEnabled())
+			continue;
+		if (meshRenderer->GetGameObjectRaw() && !meshRenderer->GetGameObjectRaw()->IsLocalActive())
+			continue;
+
+		const std::shared_ptr<MeshData>& meshData = meshRenderer->GetMeshData();
+		if (!meshData)
+			continue;
+		const std::vector<std::shared_ptr<Material>> materials = meshRenderer->GetMaterials();
+		const glm::mat4 model = meshRenderer->GetTransformRaw()->GetTransformationMatrix();
+		const glm::mat4 mvp = CreateClipCorrection() * camera.m_viewProjectionMatrix * model;
+		const glm::mat4 normalMatrix = glm::mat4(glm::transpose(glm::inverse(glm::mat3(model))));
+
+		for (size_t subMeshIndex = 0; subMeshIndex < meshData->GetSubMeshCount(); ++subMeshIndex)
+		{
+			const MeshData::SubMesh& subMesh = *meshData->GetSubMesh(subMeshIndex);
+			std::vector<float> vertices;
+			std::vector<uint32_t> indices;
+			if (!BuildCanonicalVertices(subMesh, vertices, errorOut))
+				return false;
+			if (!BuildIndices(subMesh, indices) || indices.empty())
+				continue;
+
+			DrawData draw;
+			bones::rhi::BufferDesc vertexBufferDesc;
+			vertexBufferDesc.size = vertices.size() * sizeof(float);
+			vertexBufferDesc.usage = bones::rhi::BufferUsage::Vertex;
+			draw.vertexBuffer = m_impl->device->CreateBuffer(vertexBufferDesc, vertices.data());
+			if (!draw.vertexBuffer)
+			{
+				errorOut = "Could not create the Vulkan scene vertex buffer";
+				return false;
+			}
+
+			bones::rhi::BufferDesc indexBufferDesc;
+			indexBufferDesc.size = indices.size() * sizeof(uint32_t);
+			indexBufferDesc.usage = bones::rhi::BufferUsage::Index;
+			draw.indexBuffer = m_impl->device->CreateBuffer(indexBufferDesc, indices.data());
+			if (!draw.indexBuffer)
+			{
+				errorOut = "Could not create the Vulkan scene index buffer";
+				return false;
+			}
+
+			const std::shared_ptr<Material> material = subMeshIndex < materials.size()
+				? materials[subMeshIndex]
+				: (materials.empty() ? nullptr : materials[0]);
+			FrameUniforms frameUniforms;
+			frameUniforms.MVP = mvp;
+			frameUniforms.model = model;
+			frameUniforms.normalMatrix = normalMatrix;
+			frameUniforms.ambientLight = glm::vec4(ambient, 0.0f);
+			if (material)
+			{
+				const RGBA& materialColor = material->GetColor().GetRGBA();
+				frameUniforms.color = glm::vec4(materialColor.r, materialColor.g, materialColor.b, materialColor.a);
+				frameUniforms.tiling = glm::vec2(material->GetTiling().x, material->GetTiling().y);
+				frameUniforms.offset = glm::vec2(material->GetOffset().x, material->GetOffset().y);
+			}
+
+			bones::rhi::BufferDesc frameBufferDesc;
+			frameBufferDesc.size = sizeof(FrameUniforms);
+			frameBufferDesc.usage = bones::rhi::BufferUsage::Uniform;
+			draw.frameBuffer = m_impl->device->CreateBuffer(frameBufferDesc, &frameUniforms);
+			if (!draw.frameBuffer)
+			{
+				errorOut = "Could not create the Vulkan FrameUniforms buffer";
+				return false;
+			}
+
+			draw.indexCount = static_cast<uint32_t>(indices.size());
+			draws.push_back(std::move(draw));
+		}
+	}
+
+	if (draws.empty())
+	{
+		errorOut = "No drawable submesh for the Vulkan scene";
+		return false;
+	}
 
 	bones::rhi::RenderPassDesc passDesc;
 	passDesc.colorTarget = &m_impl->target->GetColorTexture();
@@ -465,12 +491,15 @@ bool VulkanSceneRenderer::DrawScene(MeshRenderer& meshRenderer, Camera& camera, 
 	m_impl->commandList->Begin();
 	m_impl->commandList->BeginRenderPass(passDesc);
 	m_impl->commandList->BindPipeline(*m_impl->pipeline);
-	m_impl->commandList->BindVertexBuffer(*m_impl->vertexBuffer);
-	m_impl->commandList->BindIndexBuffer(*m_impl->indexBuffer);
 	m_impl->commandList->BindUniformBuffer(0, *m_impl->lightBuffer);
-	m_impl->commandList->BindUniformBuffer(1, *m_impl->frameBuffer);
 	m_impl->commandList->BindTexture(2, *m_impl->whiteTexture);
-	m_impl->commandList->DrawIndexed(static_cast<uint32_t>(indices.size()));
+	for (const DrawData& draw : draws)
+	{
+		m_impl->commandList->BindVertexBuffer(*draw.vertexBuffer);
+		m_impl->commandList->BindIndexBuffer(*draw.indexBuffer);
+		m_impl->commandList->BindUniformBuffer(1, *draw.frameBuffer);
+		m_impl->commandList->DrawIndexed(draw.indexCount);
+	}
 	m_impl->commandList->EndRenderPass();
 	m_impl->commandList->End();
 

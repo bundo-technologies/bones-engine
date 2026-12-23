@@ -24,6 +24,7 @@ public:
 	bool runningOnDevKit = false;
 	bool sceneSmoke = false;
 	bool vulkanSmoke = false;
+	bool vulkanViewport = false;
 	bool qtDemo = false;
 	bool unitTests = false;
 };

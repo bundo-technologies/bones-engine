@@ -222,6 +222,14 @@ public:
 	}
 
 	/**
+	* @brief Number of submeshes
+	*/
+	[[nodiscard]] size_t GetSubMeshCount() const
+	{
+		return m_subMeshes.size();
+	}
+
+	/**
 	* @brief Update the mesh after a modification on the submeshes
 	*/
 	void Update();

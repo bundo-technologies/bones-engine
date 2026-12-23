@@ -342,7 +342,7 @@ namespace
 			Debug::PrintError("-------- Vulkan smoke test failed: " + errorOut + " --------", true);
 			return false;
 		}
-		if (!renderer.DrawScene(*meshRenderer, *camera, errorOut))
+		if (!renderer.DrawScene({ meshRenderer.get() }, *camera, errorOut))
 		{
 			Debug::PrintError("-------- Vulkan smoke test failed: " + errorOut + " --------", true);
 			return false;
@@ -1040,6 +1040,11 @@ void Engine::ParseEngineArguments(int argc, char* argv[])
 		if (param == "--vulkan-smoke")
 		{
 			s_engineArgs.vulkanSmoke = true;
+			continue;
+		}
+		if (param == "--vulkan-viewport")
+		{
+			s_engineArgs.vulkanViewport = true;
 			continue;
 		}
 		if (param == "--qt-demo")

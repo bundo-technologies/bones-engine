@@ -41,10 +41,13 @@ public:
 	bool Initialize(int width, int height, std::string& errorOut);
 
 	/**
-	* @brief Draw the first submesh of a mesh renderer with its real transform,
-	* the given camera and the scene lights.
+	* @brief Draw the given mesh renderers with their real transforms, the
+	* given camera and the scene lights.
+	*
+	* Every submesh is recorded as its own indexed draw with a dedicated
+	* FrameUniforms buffer, so a draw never overwrites another draw's uniforms.
 	*/
-	bool DrawScene(MeshRenderer& meshRenderer, Camera& camera, std::string& errorOut);
+	bool DrawScene(const std::vector<MeshRenderer*>& meshRenderers, Camera& camera, std::string& errorOut);
 
 	/**
 	* @brief Copy the colour target to CPU memory (RGBA8).
