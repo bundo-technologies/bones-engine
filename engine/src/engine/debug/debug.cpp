@@ -19,26 +19,57 @@
 #include <engine/constants.h>
 #include "performance.h"
 
+#if !defined(BONES_ZIG_DEBUG)
 std::shared_ptr<File> Debug::s_file = nullptr;
+#endif
 std::string Debug::s_debugText = "";
 std::shared_ptr<Socket> Debug::s_socket = nullptr;
 
 float Debug::s_sendProfilerCooldown = 0;
 float Debug::s_sendProfilerDelay = 0.2f;
+#if !defined(BONES_ZIG_DEBUG)
 std::vector<DebugHistory> Debug::s_debugMessageHistory;
+#endif
 
 Event<const std::string&, DebugType> Debug::s_onDebugLogEvent;
+#if !defined(BONES_ZIG_DEBUG)
 size_t Debug::s_lastDebugMessageHistoryIndex = -1;
+#endif
 MyMutex* debugMutex = nullptr;
+
+#if defined(BONES_ZIG_DEBUG)
+namespace
+{
+	/**
+	 * @brief Format a message with the Zig debug core.
+	 */
+	std::string FormatWithZig(int level, const std::string& text, bool colored)
+	{
+		const size_t needed = bz_debug_format_length(level, text.size(), colored ? 1 : 0);
+		std::string formatted(needed, '\0');
+		if (needed == 0)
+			return formatted;
+		bz_debug_format(level, text.data(), text.size(), colored ? 1 : 0, formatted.data(), formatted.size());
+		return formatted;
+	}
+}
+#endif
 
 /**
  * Print an error in the console and the debug file
  */
 void Debug::PrintError(const std::string& text, bool hideInEditorConsole)
 {
+#if defined(BONES_ZIG_DEBUG)
+	if (!bz_debug_should_log(BZ_DEBUG_LEVEL_ERROR))
+		return;
+	const std::string textWithoutColor = FormatWithZig(BZ_DEBUG_LEVEL_ERROR, text, false);
+	const std::string textWithColor = FormatWithZig(BZ_DEBUG_LEVEL_ERROR, text, true);
+#else
 	const std::string finalText = text + '\n';
 	const std::string textWithoutColor = "[ERROR] " + finalText;
 	const std::string textWithColor = "\033[31m" + textWithoutColor + "\033[37m";
+#endif
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	PrintInConsole(textWithColor);
 #else
@@ -65,9 +96,16 @@ void Debug::PrintError(const std::string& text, bool hideInEditorConsole)
  */
 void Debug::PrintWarning(const std::string& text, bool hideInEditorConsole)
 {
+#if defined(BONES_ZIG_DEBUG)
+	if (!bz_debug_should_log(BZ_DEBUG_LEVEL_WARNING))
+		return;
+	const std::string textWithoutColor = FormatWithZig(BZ_DEBUG_LEVEL_WARNING, text, false);
+	const std::string textWithColor = FormatWithZig(BZ_DEBUG_LEVEL_WARNING, text, true);
+#else
 	const std::string finalText = text + '\n';
 	const std::string textWithoutColor = "[WARNING] " + finalText;
 	const std::string textWithColor = "\033[33m" + textWithoutColor + "\033[37m";
+#endif
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	PrintInConsole(textWithColor);
 #else
@@ -94,8 +132,15 @@ void Debug::PrintWarning(const std::string& text, bool hideInEditorConsole)
  */
 void Debug::Print(const std::string& text, bool hideInEditorConsole)
 {
+#if defined(BONES_ZIG_DEBUG)
+	if (!bz_debug_should_log(BZ_DEBUG_LEVEL_LOG))
+		return;
+	const std::string finalText = FormatWithZig(BZ_DEBUG_LEVEL_LOG, text, false);
+	const std::string textWithColor = FormatWithZig(BZ_DEBUG_LEVEL_LOG, text, true);
+#else
 	const std::string finalText = text + '\n';
 	const std::string textWithColor = "\033[37m" + finalText;
+#endif
 #if defined(_WIN32) || defined(_WIN64) || defined(__LINUX__)
 	PrintInConsole(textWithColor);
 #else
@@ -162,10 +207,14 @@ void Debug::PrintInConsole(const std::string& text)
 
 void Debug::PrintInFile(const std::string& text)
 {
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_write_file(text.data(), text.size());
+#else
 	if (s_file) 
 	{
 		s_file->Write(text);
 	}
+#endif
 }
 
 void Debug::ClearDebugLogs()
@@ -174,14 +223,45 @@ void Debug::ClearDebugLogs()
 		return;
 
 	debugMutex->Lock();
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_history_clear();
+#else
 	s_debugMessageHistory.clear();
 	s_lastDebugMessageHistoryIndex = -1;
+#endif
 	s_debugText.clear();
 	debugMutex->Unlock();
 }
 
 std::vector<DebugHistory> Debug::GetDebugHistory()
 {
+#if defined(BONES_ZIG_DEBUG)
+	if (debugMutex != nullptr)
+		debugMutex->Lock();
+
+	std::vector<DebugHistory> history;
+	const size_t historyCount = bz_debug_history_count();
+	history.reserve(historyCount);
+	for (size_t i = 0; i < historyCount; i++)
+	{
+		char buffer[BZ_DEBUG_MESSAGE_CAPACITY];
+		size_t written = 0;
+		int level = 0;
+		uint32_t messageCount = 0;
+		if (bz_debug_history_get(i, buffer, sizeof(buffer), &written, &level, &messageCount) == 1)
+		{
+			DebugHistory item;
+			item.message.assign(buffer, written);
+			item.type = static_cast<DebugType>(level);
+			item.count = static_cast<int>(messageCount);
+			history.push_back(item);
+		}
+	}
+
+	if (debugMutex != nullptr)
+		debugMutex->Unlock();
+	return history;
+#else
 	if (debugMutex == nullptr)
 		return s_debugMessageHistory;
 
@@ -189,6 +269,7 @@ std::vector<DebugHistory> Debug::GetDebugHistory()
 	const std::vector<DebugHistory> history = s_debugMessageHistory;
 	debugMutex->Unlock();
 	return history;
+#endif
 }
 
 void Debug::AddMessageInHistory(const std::string& message, DebugType messageType)
@@ -197,6 +278,9 @@ void Debug::AddMessageInHistory(const std::string& message, DebugType messageTyp
 	if (!Engine::IsRunning(false))
 		return;
 
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_history_add(static_cast<int>(messageType), message.data(), message.size());
+#else
 	const size_t historySize = s_debugMessageHistory.size();
 	bool found = false;
 	for (size_t i = 0; i < historySize; i++)
@@ -221,6 +305,7 @@ void Debug::AddMessageInHistory(const std::string& message, DebugType messageTyp
 		s_lastDebugMessageHistoryIndex = s_debugMessageHistory.size() - 1;
 	}
 #endif
+#endif
 }
 
 void Debug::PrintInOnlineConsole(const std::string& text)
@@ -244,6 +329,9 @@ void Debug::ConnectToOnlineConsole()
  */
 int Debug::Init()
 {
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_init();
+#endif
 	if (!EngineSettings::values.useDebugger)
 		return 0;
 
@@ -252,6 +340,13 @@ int Debug::Init()
 	std::string fileName = DEBUG_LOG_FILE;
 	FileSystem::Delete(fileName);
 
+#if defined(BONES_ZIG_DEBUG)
+	if (!bz_debug_open_log_file(fileName.data(), fileName.size()))
+	{
+		PrintError("-------- Debug file not created --------");
+		return -1;
+	}
+#else
 	s_file = FileSystem::MakeFile(fileName);
 
 	if (!s_file->Open(FileMode::WriteCreateFile))
@@ -260,6 +355,7 @@ int Debug::Init()
 		PrintError("-------- Debug file not created --------");
 		return -1;
 	}
+#endif
 
 	Print("-------- Debug initiated --------", true);
 	return 0;

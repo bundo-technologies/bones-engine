@@ -49,7 +49,13 @@ void ConsoleMenu::Draw()
 		const ImVec2 startCusorPos = ImGui::GetCursorPos();
 
 		ImGui::SetCursorPosY(startCusorPos.y * 2);
-		const size_t historyCount = Debug::s_debugMessageHistory.size();
+#if defined(BONES_ZIG_DEBUG)
+		// The debug history lives in Zig; take one snapshot per frame.
+		const std::vector<DebugHistory> debugHistory = Debug::GetDebugHistory();
+#else
+		const std::vector<DebugHistory>& debugHistory = Debug::s_debugMessageHistory;
+#endif
+		const size_t historyCount = debugHistory.size();
 
 		if (m_needUpdateScrool != 0)
 			m_needUpdateScrool++;
@@ -76,7 +82,7 @@ void ConsoleMenu::Draw()
 		{
 			for (size_t i = 0; i < historyCount; i++)
 			{
-				const DebugHistory& history = Debug::s_debugMessageHistory[i];
+				const DebugHistory& history = debugHistory[i];
 
 				ImVec4 color = ImVec4(1, 1, 1, 1);
 				if (history.type == DebugType::Log)

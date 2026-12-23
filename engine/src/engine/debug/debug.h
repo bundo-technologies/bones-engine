@@ -13,6 +13,10 @@
 #include <engine/event_system/event_system.h>
 #include "debug_type.h"
 
+#if defined(BONES_ZIG_DEBUG)
+#include "../../../zig/debug.h"
+#endif
+
 class Socket;
 class File;
 
@@ -71,7 +75,9 @@ private:
 	friend class NetworkManager;
 	friend class Compiler;
 
+#if !defined(BONES_ZIG_DEBUG)
 	static size_t s_lastDebugMessageHistoryIndex;
+#endif
 
 	/**
 	* @brief [Internal] Init debug system
@@ -104,7 +110,9 @@ private:
 
 	// [Internal] Lower is higher speed
 	static float s_sendProfilerDelay;
+#if !defined(BONES_ZIG_DEBUG)
 	static std::vector<DebugHistory> s_debugMessageHistory;
+#endif
 
 	/**
 	* @brief Add a message in the history
@@ -135,5 +143,7 @@ private:
 	static std::string s_debugText;
 	static std::shared_ptr<Socket> s_socket;
 	static float s_sendProfilerCooldown;
+#if !defined(BONES_ZIG_DEBUG)
 	static std::shared_ptr<File> s_file;
+#endif
 };

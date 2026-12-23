@@ -18,7 +18,36 @@
 #include <engine/class_registry/class_registry.h>
 #include <engine/scene_management/scene_manager.h>
 
+#if defined(BONES_ZIG_GO)
+#include <unordered_map>
+#endif
+
 #pragma region Constructors / Destructor
+
+#if defined(BONES_ZIG_GO)
+namespace
+{
+	// Maps a Zig handle to the C++ object without owning it. Entries are added
+	// in Setup() (shared_from_this is unavailable in the constructor) and
+	// removed in the destructor.
+	std::unordered_map<uint32_t, std::weak_ptr<GameObject>>& ZigRegistry()
+	{
+		static std::unordered_map<uint32_t, std::weak_ptr<GameObject>> registry;
+		return registry;
+	}
+
+	std::shared_ptr<GameObject> ResolveZigHandle(uint32_t handle)
+	{
+		if (handle == 0)
+			return nullptr;
+		auto& registry = ZigRegistry();
+		const auto it = registry.find(handle);
+		if (it == registry.end())
+			return nullptr;
+		return it->second.lock();
+	}
+}
+#endif
 
 std::shared_ptr<GameObject> CreateGameObject()
 {
@@ -56,6 +85,9 @@ std::shared_ptr<Component> FindComponentById(const uint64_t id)
 
 GameObject::GameObject() : m_name(DEFAULT_GAMEOBJECT_NAME)
 {
+#if defined(BONES_ZIG_GO)
+	m_zigId = bz_go_create(m_name.data(), m_name.size());
+#endif
 #if defined (DEBUG)
 	Performance::s_gameObjectMemoryTracker->Allocate(sizeof(GameObject));
 #endif
@@ -68,6 +100,10 @@ GameObject::GameObject(const std::string& _name)
 	else
 		m_name = DEFAULT_GAMEOBJECT_NAME;
 
+#if defined(BONES_ZIG_GO)
+	m_zigId = bz_go_create(m_name.data(), m_name.size());
+#endif
+
 #if defined (DEBUG)
 	Performance::s_gameObjectMemoryTracker->Allocate(sizeof(GameObject));
 #endif
@@ -76,6 +112,9 @@ GameObject::GameObject(const std::string& _name)
 ReflectiveData GameObject::GetReflectiveData()
 {
 	ReflectiveData reflectedVariables;
+#if defined(BONES_ZIG_GO)
+	m_active = bz_go_get_active(m_zigId);
+#endif
 	Reflective::AddVariable(reflectedVariables, m_name, "name");
 	Reflective::AddVariable(reflectedVariables, m_active, "active");
 	//Reflective::AddVariable(reflectedVariables, m_isStatic, "isStatic");
@@ -92,6 +131,15 @@ GameObject::~GameObject()
 	}
 	m_components.clear();
 
+#if defined(BONES_ZIG_GO)
+	if (m_zigId != 0)
+	{
+		ZigRegistry().erase(m_zigId);
+		bz_go_destroy(m_zigId);
+		m_zigId = 0;
+	}
+#endif
+
 #if defined (DEBUG)
 	Performance::s_gameObjectMemoryTracker->Deallocate(sizeof(GameObject));
 #endif
@@ -99,9 +147,35 @@ GameObject::~GameObject()
 
 void GameObject::Setup()
 {
+#if defined(BONES_ZIG_GO)
+	if (m_zigId != 0)
+		ZigRegistry()[m_zigId] = shared_from_this();
+#endif
 	// Create the transform after the constructor because we can't use shared_from_this() in the constructor
 	m_transform = std::make_shared<Transform>(shared_from_this());
 }
+
+#if defined(BONES_ZIG_GO)
+void GameObject::SyncHierarchyFromZig()
+{
+	m_parent.reset();
+	if (const uint32_t parentHandle = bz_go_get_parent(m_zigId))
+		m_parent = ResolveZigHandle(parentHandle);
+
+	const uint32_t childCount = bz_go_get_child_count(m_zigId);
+	m_children.clear();
+	m_children.reserve(childCount);
+	for (uint32_t i = 0; i < childCount; i++)
+		m_children.push_back(ResolveZigHandle(bz_go_get_child(m_zigId, i)));
+	m_childCount = static_cast<uint16_t>(m_children.size());
+}
+
+void GameObject::SyncNameToZig()
+{
+	if (m_zigId != 0)
+		bz_go_set_name(m_zigId, m_name.data(), m_name.size());
+}
+#endif
 
 #pragma endregion
 
@@ -144,6 +218,29 @@ void GameObject::AddChild(const std::shared_ptr<GameObject>& newChild)
 
 	if (newChild)
 	{
+#if defined(BONES_ZIG_GO)
+		// A GameObject can't be its own parent, this would create an infinite loop
+		if (newChild.get() == this)
+		{
+			return;
+		}
+
+		// The Zig table owns the hierarchy rules (self/cycle rejection, removing
+		// the child from its old parent and appending it in order).
+		const std::shared_ptr<GameObject> oldParent = newChild->m_parent.lock();
+		if (!bz_go_add_child(m_zigId, newChild->m_zigId))
+		{
+			return;
+		}
+
+		if (oldParent && oldParent.get() != this)
+			oldParent->SyncHierarchyFromZig();
+		SyncHierarchyFromZig();
+		newChild->SyncHierarchyFromZig();
+
+		newChild->m_transform->OnParentChanged();
+		newChild->UpdateActive(*newChild);
+#else
 		// A GameObject can't be its own parent, this would create an infinite loop
 		if (newChild.get() == this)
 		{
@@ -190,11 +287,29 @@ void GameObject::AddChild(const std::shared_ptr<GameObject>& newChild)
 			newChild->m_transform->OnParentChanged();
 			newChild->UpdateActive(*newChild);
 		}
+#endif
 	}
 }
 
 void GameObject::SetParent(const std::shared_ptr<GameObject>& gameObject)
 {
+#if defined(BONES_ZIG_GO)
+	if (gameObject)
+	{
+		gameObject->AddChild(shared_from_this());
+	}
+	else
+	{
+		// If the new parent is the root
+		const std::shared_ptr<GameObject> oldParent = m_parent.lock();
+		bz_go_detach(m_zigId);
+		if (oldParent)
+			oldParent->SyncHierarchyFromZig();
+		SyncHierarchyFromZig();
+		m_transform->OnParentChanged();
+		UpdateActive(*this);
+	}
+#else
 	if (gameObject)
 	{
 		gameObject->AddChild(shared_from_this());
@@ -219,6 +334,7 @@ void GameObject::SetParent(const std::shared_ptr<GameObject>& gameObject)
 		m_transform->OnParentChanged();
 		UpdateActive(*this);
 	}
+#endif
 }
 
 void GameObject::AddExistingComponent(const std::shared_ptr<Component>& componentToAdd)
@@ -290,12 +406,22 @@ std::shared_ptr<GameObject> FindGameObjectById(const uint64_t id)
 
 void GameObject::SetActive(const bool active)
 {
+#if defined(BONES_ZIG_GO)
+	if (active != bz_go_get_active(m_zigId))
+	{
+		bz_go_set_active(m_zigId, active);
+		this->m_active = active;
+		UpdateActive(*this);
+		GameplayManager::componentsInitListDirty = true;
+	}
+#else
 	if (active != this->m_active)
 	{
 		this->m_active = active;
 		UpdateActive(*this);
 		GameplayManager::componentsInitListDirty = true;
 	}
+#endif
 }
 
 #pragma endregion

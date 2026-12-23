@@ -20,6 +20,10 @@
 #include <engine/tools/scope_benchmark.h>
 #include <engine/constants.h>
 
+#if defined(BONES_ZIG_DEBUG)
+#include "../../../zig/debug.h"
+#endif
+
 #if defined(USE_PROFILER)
 // Macro to profile a piece of code, the name is the name of the profiler and the profiling ends at the end of the scope
 #define SCOPED_PROFILER(name, variableName) static const size_t hash##variableName = Performance::RegisterScopProfiler(name, std::hash<std::string>{}(name)); \
@@ -186,11 +190,13 @@ private:
 	static void ResetProfiler();
 
 
+#if !defined(BONES_ZIG_DEBUG)
 	static int s_drawCallCount;
 	static int s_drawTriangleCount;
 	static int s_lastDrawCallCount;
 	static int s_lastDrawTriangleCount;
 	static int s_updatedMaterialCount;
+#endif
 
 	static int s_tickCount;
 	static float s_averageCoolDown;

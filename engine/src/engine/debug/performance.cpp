@@ -21,9 +21,11 @@
 #include <engine/debug/stack_debug_object.h>
 #include <engine/tools/endian_utils.h>
 
+#if !defined(BONES_ZIG_DEBUG)
 int Performance::s_drawCallCount = 0;
 int Performance::s_drawTriangleCount = 0;
 int Performance::s_updatedMaterialCount = 0;
+#endif
 uint32_t Performance::s_currentProfilerFrame = 0;
 uint32_t Performance::s_currentFrame = 0;
 bool Performance::s_isPaused = false;
@@ -33,8 +35,10 @@ std::unordered_map<uint64_t, std::string> Performance::s_scopProfilerNames; // H
 
 int Performance::s_tickCount = 0;
 float Performance::s_averageCoolDown = 0;
+#if !defined(BONES_ZIG_DEBUG)
 int Performance::s_lastDrawCallCount = 0;
 int Performance::s_lastDrawTriangleCount = 0;
+#endif
 std::string Performance::nextProfilerFileName = "";
 MemoryTracker* Performance::s_gameObjectMemoryTracker = nullptr;
 MemoryTracker* Performance::s_meshDataMemoryTracker = nullptr;
@@ -61,31 +65,47 @@ void Performance::Init()
 void Performance::ResetCounters()
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_perf_reset();
+#else
 	s_lastDrawCallCount = s_drawCallCount;
 	s_drawCallCount = 0;
 	s_lastDrawTriangleCount = s_drawTriangleCount;
 	s_drawTriangleCount = 0;
 
 	s_updatedMaterialCount = 0;
+#endif
 	ResetProfiler();
 }
 
 void Performance::AddDrawCall()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_perf_add_draw_call();
+#else
 	s_drawCallCount++;
+#endif
 }
 
 void Performance::AddDrawTriangles(int count)
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_perf_add_draw_triangles(count);
+#else
 	s_drawTriangleCount += count;
+#endif
 }
 
 void Performance::AddMaterialUpdate()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	bz_debug_perf_add_material_update();
+#else
 	s_updatedMaterialCount++;
+#endif
 }
 
 #pragma endregion
@@ -95,19 +115,31 @@ void Performance::AddMaterialUpdate()
 int Performance::GetDrawCallCount()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	return bz_debug_perf_draw_call_count();
+#else
 	return s_lastDrawCallCount;
+#endif
 }
 
 int Performance::GetDrawTrianglesCount()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	return bz_debug_perf_draw_triangles_count();
+#else
 	return s_lastDrawTriangleCount;
+#endif
 }
 
 int Performance::GetUpdatedMaterialCount()
 {
 	STACK_DEBUG_OBJECT(STACK_VERY_LOW_PRIORITY);
+#if defined(BONES_ZIG_DEBUG)
+	return bz_debug_perf_updated_material_count();
+#else
 	return s_updatedMaterialCount;
+#endif
 }
 
 void Performance::Update()

@@ -16,6 +16,10 @@
 #include <engine/component.h>
 #include <engine/game_elements/component_manager.h>
 
+#if defined(BONES_ZIG_GO)
+#include "../../../zig/game_object.h"
+#endif
+
 class Transform;
 
 /**
@@ -81,6 +85,11 @@ public:
 
 	[[nodiscard]] std::string& GetName()
 	{
+#if defined(BONES_ZIG_GO)
+		// GetName returns a mutable reference, so callers can edit the mirror
+		// in place. Flush it to the Zig table before handing it out again.
+		SyncNameToZig();
+#endif
 		return m_name;
 	}
 
@@ -92,6 +101,9 @@ public:
 	void SetName(const std::string& name)
 	{
 		this->m_name = name;
+#if defined(BONES_ZIG_GO)
+		SyncNameToZig();
+#endif
 	}
 
 	/**
@@ -171,7 +183,11 @@ public:
 	*/
 	[[nodiscard]] bool IsActive() const
 	{
+#if defined(BONES_ZIG_GO)
+		return bz_go_get_active(m_zigId);
+#else
 		return m_active;
+#endif
 	}
 
 	/**
@@ -277,6 +293,23 @@ private:
 	std::vector<std::weak_ptr<GameObject>> m_children;
 	std::string m_name = "GameObject";
 	std::weak_ptr<GameObject> m_parent;
+
+#if defined(BONES_ZIG_GO)
+	/**
+	* @brief Opaque handle in the Zig hierarchy table (engine/zig/game_object.zig)
+	*/
+	uint32_t m_zigId = 0;
+
+	/**
+	* @brief Rebuild the C++ weak_ptr mirrors from the Zig hierarchy table
+	*/
+	void SyncHierarchyFromZig();
+
+	/**
+	* @brief Push the C++ name mirror into the Zig hierarchy table
+	*/
+	void SyncNameToZig();
+#endif
 
 	/**
 	* @brief [Internal] Setup the GameObject

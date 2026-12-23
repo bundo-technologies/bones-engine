@@ -292,6 +292,10 @@ fn createEngineModule(
     // And the time and tool helpers (engine/zig/time.zig, tools.zig).
     mod.addCMacro("BONES_ZIG_TIME", "1");
     mod.addCMacro("BONES_ZIG_TOOLS", "1");
+    // The GameObject hierarchy bookkeeping (engine/zig/game_object.zig).
+    mod.addCMacro("BONES_ZIG_GO", "1");
+    // The debug log core (engine/zig/debug.zig).
+    mod.addCMacro("BONES_ZIG_DEBUG", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
         mod.addCMacro("_WIN32", "1");
@@ -457,6 +461,8 @@ pub fn build(b: *std.Build) void {
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_inputs", "engine/zig/inputs.zig"));
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_time", "engine/zig/time.zig"));
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_tools", "engine/zig/tools.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_game_object", "engine/zig/game_object.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_debug", "engine/zig/debug.zig"));
 
     if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one
