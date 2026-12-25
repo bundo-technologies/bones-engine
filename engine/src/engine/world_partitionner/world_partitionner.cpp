@@ -20,7 +20,66 @@
 #include <engine/debug/stack_debug_object.h>
 #include <engine/constants.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstdint>
+
+#if defined(BONES_ZIG_WORLD_PARTITION)
+namespace
+{
+	BzWpEntry* g_entries = nullptr;
+	uint32_t g_capacity = 0;
+	BzWpTree g_tree{};
+	bool g_initialized = false;
+
+	void GrowTo(uint32_t newCapacity)
+	{
+		BzWpEntry* newEntries = (BzWpEntry*)calloc(newCapacity, sizeof(BzWpEntry));
+		BzWpTree newTree{};
+		bz_wp_tree_init(&newTree, newEntries, newCapacity);
+
+		if (g_initialized)
+		{
+			for (uint32_t i = 0; i < g_capacity; i++)
+			{
+				int32_t x = 0, y = 0, z = 0;
+				uint64_t payload = 0;
+				if (bz_wp_tree_entry_at(&g_tree, i, &x, &y, &z, &payload))
+					bz_wp_tree_insert(&newTree, x, y, z, payload);
+			}
+		}
+
+		free(g_entries);
+		g_entries = newEntries;
+		g_capacity = newCapacity;
+		g_tree = newTree;
+		g_initialized = true;
+	}
+
+	void EnsureInitialized()
+	{
+		if (!g_initialized)
+			GrowTo(1024);
+	}
+
+	void InsertPayload(int x, int y, int z, uint64_t payload)
+	{
+		EnsureInitialized();
+		while (!bz_wp_tree_insert(&g_tree, x, y, z, payload))
+			GrowTo(g_capacity * 2);
+	}
+
+	uint64_t FindPayload(int x, int y, int z)
+	{
+		if (!g_initialized)
+			return 0;
+		return bz_wp_tree_get(&g_tree, x, y, z);
+	}
+}
+
+#else
 std::unordered_map<int, WorldPartitionner::XNode> WorldPartitionner::Tree::children;
+#endif
 
 struct Vector3Fast
 {
@@ -32,6 +91,32 @@ struct Vector3Fast
 	}
 	float x, y, z;
 };
+
+#if defined(BONES_ZIG_WORLD_PARTITION)
+
+// The geometry lives in engine/zig/world_partitionner.zig.
+
+bool cubeIntersectsSphere(const Vector3Fast& cubeMin, int cubeSize, const Vector3Fast& sphereCenter, float sphereRadius)
+{
+	const BzVec3 cube = { cubeMin.x, cubeMin.y, cubeMin.z };
+	const BzVec3 center = { sphereCenter.x, sphereCenter.y, sphereCenter.z };
+	return bz_wp_cube_intersects_sphere(cube, cubeSize, center, sphereRadius);
+}
+
+void getCubesIntersectedBySphere(std::vector<Vector3Fast>& intersectedCubes, const Vector3Fast& pos, float r, int cubeSize)
+{
+	const BzVec3 center = { pos.x, pos.y, pos.z };
+	const uint32_t count = bz_wp_cubes_intersected_by_sphere(center, r, cubeSize, nullptr, 0);
+	if (count == 0)
+		return;
+
+	std::vector<BzVec3> cubes(count);
+	bz_wp_cubes_intersected_by_sphere(center, r, cubeSize, cubes.data(), count);
+	for (const BzVec3& cube : cubes)
+		intersectedCubes.push_back(Vector3Fast(cube.x, cube.y, cube.z));
+}
+
+#else
 
 // Fonction pour v�rifier si un cube intersecte une sph�re
 bool cubeIntersectsSphere(const Vector3Fast& cubeMin, int cubeSize, const Vector3Fast& sphereCenter, float sphereRadius)
@@ -121,11 +206,99 @@ void getCubesIntersectedBySphere(std::vector<Vector3Fast>& intersectedCubes, con
 	}
 }
 
+#endif // BONES_ZIG_WORLD_PARTITION
+
+#if defined(BONES_ZIG_WORLD_PARTITION)
+
+void WorldPartitionner::Tree::Clear()
+{
+	if (!g_initialized)
+		return;
+	for (uint32_t i = 0; i < g_capacity; i++)
+	{
+		int32_t x = 0, y = 0, z = 0;
+		uint64_t payload = 0;
+		if (bz_wp_tree_entry_at(&g_tree, i, &x, &y, &z, &payload))
+			delete reinterpret_cast<Chunk*>((uintptr_t)payload);
+	}
+	bz_wp_tree_clear(&g_tree);
+}
+
+WorldPartitionner::Chunk* WorldPartitionner::Tree::GetOrCreateChunk(int x, int y, int z)
+{
+	uint64_t payload = FindPayload(x, y, z);
+	if (payload != 0)
+		return reinterpret_cast<Chunk*>((uintptr_t)payload);
+
+	Chunk* chunk = new Chunk();
+	InsertPayload(x, y, z, (uint64_t)(uintptr_t)chunk);
+	return chunk;
+}
+
+WorldPartitionner::Chunk* WorldPartitionner::Tree::FindChunk(int x, int y, int z)
+{
+	const uint64_t payload = FindPayload(x, y, z);
+	return reinterpret_cast<Chunk*>((uintptr_t)payload);
+}
+
+int WorldPartitionner::Tree::Count()
+{
+	return g_initialized ? (int)g_tree.count : 0;
+}
+
+unsigned int WorldPartitionner::Tree::Capacity()
+{
+	return g_capacity;
+}
+
+bool WorldPartitionner::Tree::EntryAt(unsigned int index, int& x, int& y, int& z, Chunk*& chunk)
+{
+	if (!g_initialized)
+		return false;
+	int32_t ix = 0, iy = 0, iz = 0;
+	uint64_t payload = 0;
+	if (!bz_wp_tree_entry_at(&g_tree, index, &ix, &iy, &iz, &payload))
+		return false;
+	x = ix;
+	y = iy;
+	z = iz;
+	chunk = reinterpret_cast<Chunk*>((uintptr_t)payload);
+	return true;
+}
+
+static bool TreeIsEmpty()
+{
+	return WorldPartitionner::Tree::Count() == 0;
+}
+
+static WorldPartitionner::Chunk& GetChunk(int x, int y, int z)
+{
+	return *WorldPartitionner::Tree::GetOrCreateChunk(x, y, z);
+}
+
+#else
+
+static bool TreeIsEmpty()
+{
+	return WorldPartitionner::Tree::children.empty();
+}
+
+static WorldPartitionner::Chunk& GetChunk(int x, int y, int z)
+{
+	return WorldPartitionner::Tree::children[x].children[y].children[z].chunk;
+}
+
+#endif
+
 void WorldPartitionner::ClearWorld()
 {
 	STACK_DEBUG_OBJECT(STACK_MEDIUM_PRIORITY);
 
+#if defined(BONES_ZIG_WORLD_PARTITION)
+	Tree::Clear();
+#else
 	Tree::children.clear();
+#endif
 }
 
 void WorldPartitionner::RemoveMeshRenderer(MeshRenderer* meshRenderer)
@@ -134,7 +307,7 @@ void WorldPartitionner::RemoveMeshRenderer(MeshRenderer* meshRenderer)
 
 	XASSERT(meshRenderer, "The meshRenderer is null");
 
-	if (Tree::children.empty())
+	if (TreeIsEmpty())
 		return;
 
 	for (const auto chunk : meshRenderer->m_worldChunkPositions)
@@ -161,7 +334,7 @@ void WorldPartitionner::RemoveLight(Light* light)
 	XASSERT(light, "The light is null");
 
 	// Prevent crash when exiting the game/scene
-	if (Tree::children.empty())
+	if (TreeIsEmpty())
 		return;
 
 	for (const auto& position : light->m_worldChunkPositions)
@@ -170,10 +343,7 @@ void WorldPartitionner::RemoveLight(Light* light)
 		const int y = static_cast<int>(position.y / WORLD_CHUNK_SIZE);
 		const int z = static_cast<int>(position.z / WORLD_CHUNK_SIZE);
 
-		XNode& xNode = Tree::children[x];
-		YNode& yNode = xNode.children[y];
-		ZNode& zNode = yNode.children[z];
-		Chunk& chunk = zNode.chunk;
+		Chunk& chunk = GetChunk(x, y, z);
 
 		auto it = std::find(chunk.lights.begin(), chunk.lights.end(), light);
 		if (it != chunk.lights.end())
@@ -216,10 +386,7 @@ void WorldPartitionner::ProcessMeshRenderer(MeshRenderer* meshRenderer)
 		const int y = static_cast<int>(cube.y / WORLD_CHUNK_SIZE);
 		const int z = static_cast<int>(cube.z / WORLD_CHUNK_SIZE);
 
-		XNode& xNode = Tree::children[x];
-		YNode& yNode = xNode.children[y];
-		ZNode& zNode = yNode.children[z];
-		Chunk& chunk = zNode.chunk;
+		Chunk& chunk = GetChunk(x, y, z);
 		chunk.meshes.push_back(meshRenderer);
 		chunk.meshCount++;
 
@@ -261,10 +428,7 @@ void WorldPartitionner::ProcessLight(Light* light)
 				const int y = static_cast<int>(cube.y / WORLD_CHUNK_SIZE);
 				const int z = static_cast<int>(cube.z / WORLD_CHUNK_SIZE);
 
-				XNode& xNode = Tree::children[x];
-				YNode& yNode = xNode.children[y];
-				ZNode& zNode = yNode.children[z];
-				Chunk& chunk = zNode.chunk;
+		Chunk& chunk = GetChunk(x, y, z);
 				chunk.lights.push_back(light);
 
 				light->m_worldChunkPositions.push_back(Vector3(cube.x, cube.y, cube.z));
@@ -336,6 +500,15 @@ void WorldPartitionner::OnDrawGizmos()
 
 	Gizmo::SetColor(lineColor);
 
+#if defined(BONES_ZIG_WORLD_PARTITION)
+	for (unsigned int i = 0; i < Tree::Capacity(); i++)
+	{
+		int x = 0, y = 0, z = 0;
+		Chunk* chunk = nullptr;
+		if (Tree::EntryAt(i, x, y, z, chunk))
+			DrawChunk(*chunk, x, y, z);
+	}
+#else
 	for (const auto& xNode : Tree::children)
 	{
 		for (const auto& yNode : xNode.second.children)
@@ -346,6 +519,7 @@ void WorldPartitionner::OnDrawGizmos()
 			}
 		}
 	}
+#endif
 
 #endif
 }

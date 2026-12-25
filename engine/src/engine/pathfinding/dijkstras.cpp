@@ -6,6 +6,60 @@
 
 #include "dijkstras.h"
 
+#if defined(BONES_ZIG_PATHFINDING)
+
+// The algorithm lives in engine/zig/pathfinding.zig; this class keeps the
+// public arrays and delegates every operation.
+
+int Dijkstras::GetMin(int dist[], bool visited[])
+{
+	return bz_dijkstras_get_min(dist, visited, squareSize);
+}
+
+void Dijkstras::fillPath(int parent[], int path[], int i, int pathIndex)
+{
+	bz_dijkstras_fill_path(parent, path, i, pathIndex);
+}
+
+void Dijkstras::printParentPath(int parent[], int i, std::string& str)
+{
+	const size_t needed = bz_dijkstras_print_parent_path(parent, i, nullptr, 0);
+	std::string text;
+	text.resize(needed);
+	if (needed != 0)
+		bz_dijkstras_print_parent_path(parent, i, text.data(), needed);
+	str += text;
+}
+
+Dijkstras::Dijkstras(int size)
+{
+	squareSize = size;
+	dist = new int[squareSize];
+	path = new int[squareSize];
+	usedPath = new int[squareSize];
+}
+
+void Dijkstras::processDijkstras(int source, int destination)
+{
+	bool* explored = new bool[squareSize];
+
+	BzDijkstras state{};
+	state.dist = dist;
+	state.path = path;
+	state.used_path = usedPath;
+	state.nodes = nodes;
+	state.square_size = squareSize;
+	state.path_count = pathCount;
+	state.explored = explored;
+
+	bz_dijkstras_process(&state, source, destination);
+
+	pathCount = state.path_count;
+	delete[] explored;
+}
+
+#else
+
 int infinite = 99999999;
 
 int Dijkstras::GetMin(int dist[], bool visited[])
@@ -116,3 +170,4 @@ void Dijkstras::processDijkstras(int source, int destination)
 		usedPath[(pathCount - 1) - i] = swapTemp;
 	}
 }
+#endif // BONES_ZIG_PATHFINDING

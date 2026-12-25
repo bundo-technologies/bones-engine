@@ -8,6 +8,10 @@
 
 #include <engine/api.h>
 
+#if defined(BONES_ZIG_NOISE)
+#include "../../../zig/noise.h"
+#endif
+
 /**
 * @brief Class to generate 1D, 2D, 3D and 4D Perlin noise
 */

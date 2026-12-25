@@ -17,12 +17,84 @@
 #include <engine/graphics/graphics.h>
 #include <engine/graphics/camera.h>
 
+#if defined(BONES_ZIG_TRANSFORM)
+#include <cstring>
+namespace
+{
+	BonesVec3 ToBones(const Vector3& value) { return BonesVec3{ value.x, value.y, value.z }; }
+	BonesQuat ToBones(const Quaternion& value) { return BonesQuat{ value.x, value.y, value.z, value.w }; }
+	BonesMat4 ToBones(const glm::mat4& matrix)
+	{
+		BonesMat4 result;
+		std::memcpy(result.m, &matrix[0][0], sizeof(float) * 16);
+		return result;
+	}
+	Vector3 FromBones(const BonesVec3& value) { return Vector3(value.x, value.y, value.z); }
+	Quaternion FromBones(const BonesQuat& value) { return Quaternion(value.x, value.y, value.z, value.w); }
+	glm::mat4 FromBones(const BonesMat4& matrix)
+	{
+		glm::mat4 result;
+		std::memcpy(&result[0][0], matrix.m, sizeof(float) * 16);
+		return result;
+	}
+}
+#endif
+
 #pragma region Constructors
 
 Transform::Transform(const std::shared_ptr<GameObject>& _gameObject) : m_gameObject(_gameObject)
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	m_zigId = bz_transform_create();
+	bz_transform_set_update_callback(m_zigId, OnZigMatrixUpdated, this);
+	if (const std::shared_ptr<GameObject> parent = _gameObject->GetParent().lock())
+	{
+		bz_transform_set_parent(parent->GetTransform()->m_zigId, m_zigId);
+	}
 	UpdateTransformationMatrix();
+#else
+	UpdateTransformationMatrix();
+#endif
 }
+
+#if defined(BONES_ZIG_TRANSFORM)
+Transform::~Transform()
+{
+	bz_transform_destroy(m_zigId);
+	m_zigId = 0;
+}
+
+void Transform::SyncFromZig()
+{
+	m_position = FromBones(bz_transform_get_position(m_zigId));
+	m_localPosition = FromBones(bz_transform_get_local_position(m_zigId));
+
+	m_rotation = FromBones(bz_transform_get_euler(m_zigId));
+	m_localRotation = FromBones(bz_transform_get_local_euler(m_zigId));
+
+	m_rotationQuaternion = FromBones(bz_transform_get_rotation(m_zigId));
+	m_localRotationQuaternion = FromBones(bz_transform_get_local_rotation(m_zigId));
+
+	m_scale = FromBones(bz_transform_get_scale(m_zigId));
+	m_localScale = FromBones(bz_transform_get_local_scale(m_zigId));
+
+	transformationMatrix = FromBones(bz_transform_get_matrix(m_zigId));
+
+	const BonesMat3 rotationMatrixValues = bz_transform_get_rotation_matrix(m_zigId);
+	for (int i = 0; i < 9; i++)
+		rotationMatrix[i] = rotationMatrixValues.m[i];
+
+	m_isTransformationMatrixDirty = bz_transform_get_dirty(m_zigId);
+	m_isNormalMatrixDirty = true;
+}
+
+void Transform::OnZigMatrixUpdated(void* user)
+{
+	Transform* transform = static_cast<Transform*>(user);
+	transform->SyncFromZig();
+	transform->m_onTransformUpdated.Trigger();
+}
+#endif
 
 ReflectiveData Transform::GetReflectiveData()
 {
@@ -39,6 +111,11 @@ ReflectiveData Transform::GetReflectiveData()
 
 void Transform::SetTransformationMatrix(const glm::mat4& matrix)
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_matrix(m_zigId, ToBones(matrix));
+	SyncFromZig();
+	m_onTransformUpdated.Trigger();
+#else
 	m_isTransformationMatrixDirty = false;
 	m_isNormalMatrixDirty = true;
 	transformationMatrix = matrix;
@@ -86,12 +163,19 @@ void Transform::SetTransformationMatrix(const glm::mat4& matrix)
 		m_localRotationQuaternion = Quaternion::Euler(m_localRotation.x, m_localRotation.y, m_localRotation.z);
 	}
 	m_onTransformUpdated.Trigger();
+#endif
 }
 
 void Transform::SetPosition(const Vector3& value)
 {
 	XASSERT(!value.HasInvalidValues(), "[Transform::SetPosition] value is invalid");
 
+#if defined(BONES_ZIG_TRANSFORM)
+	if (value.HasInvalidValues())
+		return;
+	bz_transform_set_position(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	// Security check
 	if (value.HasInvalidValues())
 		return;
@@ -119,12 +203,17 @@ void Transform::SetPosition(const Vector3& value)
 		if (m_localPosition.HasInvalidValues())
 			m_localPosition = Vector3(0);
 	}
+#endif
 }
 
 void Transform::SetLocalPosition(const Vector3& value)
 {
 	XASSERT(!value.HasInvalidValues(), "[Transform::SetLocalPosition] value is invalid");
 
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_local_position(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	// Security check
 	if (value.HasInvalidValues())
 		return;
@@ -142,12 +231,17 @@ void Transform::SetLocalPosition(const Vector3& value)
 
 	m_localPosition = value;
 	UpdateWorldValues();
+#endif
 }
 
 void Transform::SetEulerAngles(const Vector3& value)
 {
 	XASSERT(!value.HasInvalidValues(), "[Transform::SetRotation] value is invalid");
 
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_euler(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	// Security check
 	if (value.HasInvalidValues())
 		return;
@@ -175,12 +269,17 @@ void Transform::SetEulerAngles(const Vector3& value)
 		m_localRotation = GetLocalRotationFromWorldRotations(GetEulerAngles(), gm->GetParent().lock()->GetTransform()->GetEulerAngles());
 		m_localRotationQuaternion = Quaternion::Euler(m_localRotation.x, m_localRotation.y, m_localRotation.z);
 	}
+#endif
 }
 
 void Transform::SetLocalEulerAngles(const Vector3& value)
 {
 	XASSERT(!value.HasInvalidValues(), "[Transform::SetLocalRotation] value is invalid");
 
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_local_euler(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	// Security check
 	if (value.HasInvalidValues())
 		return;
@@ -199,10 +298,15 @@ void Transform::SetLocalEulerAngles(const Vector3& value)
 	m_localRotation = value;
 	m_localRotationQuaternion = Quaternion::Euler(value.x, value.y, value.z);
 	UpdateWorldValues();
+#endif
 }
 
 void Transform::SetRotation(const Quaternion& value)
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_rotation(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	if (value != m_rotationQuaternion)
 		m_isTransformationMatrixDirty = true;
 	else
@@ -224,10 +328,15 @@ void Transform::SetRotation(const Quaternion& value)
 		m_localRotation = GetLocalRotationFromWorldRotations(GetEulerAngles(), gm->GetParent().lock()->GetTransform()->GetEulerAngles());
 		m_localRotationQuaternion = Quaternion::Euler(m_localRotation.x, m_localRotation.y, m_localRotation.z);
 	}
+#endif
 }
 
 void Transform::SetLocalRotation(const Quaternion& value)
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_local_rotation(m_zigId, ToBones(value));
+	SyncFromZig();
+#else
 	//XASSERT(!value.HasInvalidValues(), "[Transform::SetLocalRotation] value is invalid");
 
 	//// Security check
@@ -248,12 +357,20 @@ void Transform::SetLocalRotation(const Quaternion& value)
 	m_localRotation = value.ToEuler();
 	m_localRotationQuaternion = value;
 	UpdateWorldValues();
+#endif
 }
 
 void Transform::SetLocalScale(const Vector3& value)
 {
 	XASSERT(!value.HasInvalidValues(), "[Transform::SetLocalScale] value is invalid");
 
+#if defined(BONES_ZIG_TRANSFORM)
+	if (value.HasInvalidValues())
+		return;
+	bz_transform_set_local_scale(m_zigId, ToBones(value));
+	SyncFromZig();
+	m_onTransformScaled.Trigger();
+#else
 	// Security check
 	if (value.HasInvalidValues())
 		return;
@@ -268,6 +385,7 @@ void Transform::SetLocalScale(const Vector3& value)
 	m_localScale = value;
 	UpdateWorldValues();
 	m_onTransformScaled.Trigger();
+#endif
 }
 
 const glm::mat4& Transform::GetMVPMatrix(size_t currentFrame)
@@ -287,6 +405,17 @@ const glm::mat4& Transform::GetMVPMatrix(size_t currentFrame)
 
 void Transform::OnParentChanged()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	const std::shared_ptr<GameObject> gm = m_gameObject.lock();
+	uint32_t parentHandle = 0;
+	if (const std::shared_ptr<GameObject> parent = gm->GetParent().lock())
+		parentHandle = parent->GetTransform()->m_zigId;
+
+	bz_transform_set_parent(parentHandle, m_zigId);
+	bz_transform_on_parent_changed(m_zigId);
+	SyncFromZig();
+	m_onTransformScaled.Trigger();
+#else
 	const std::shared_ptr<GameObject> gm = m_gameObject.lock();
 	if (!gm->GetParent().expired())
 	{
@@ -310,10 +439,17 @@ void Transform::OnParentChanged()
 		m_localScale = m_scale;
 	}
 	m_onTransformScaled.Trigger();
+#endif
 }
 
 void Transform::SetChildrenWorldPositions()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	// External code writes the public dirty flag directly; push it first.
+	bz_transform_set_dirty(m_zigId, m_isTransformationMatrixDirty);
+	bz_transform_set_children_world_positions(m_zigId);
+	SyncFromZig();
+#else
 	UpdateTransformationMatrix();
 
 	const std::shared_ptr<GameObject> gm = m_gameObject.lock();
@@ -327,19 +463,30 @@ void Transform::SetChildrenWorldPositions()
 		transform->m_isTransformationMatrixDirty = true;
 		transform->UpdateWorldValues();
 	}
+#endif
 }
 
 void Transform::UpdateWorldValues()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_dirty(m_zigId, m_isTransformationMatrixDirty);
+	bz_transform_update_world(m_zigId);
+	SyncFromZig();
+#else
 	UpdateWorldPosition();
 	UpdateWorldRotation();
 	UpdateWorldScale();
 
 	SetChildrenWorldPositions();
+#endif
 }
 
 void Transform::UpdateWorldRotation()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_update_world_rotation(m_zigId);
+	SyncFromZig();
+#else
 	const std::shared_ptr<GameObject> gm = m_gameObject.lock();
 	if (gm->GetParent().expired())
 	{
@@ -354,10 +501,15 @@ void Transform::UpdateWorldRotation()
 	const Vector3 eulerChildGlobal2 = quatChildGlobal2.ToEuler();
 	m_rotation = eulerChildGlobal2;
 	m_rotationQuaternion = quatChildGlobal2;
+#endif
 }
 
 void Transform::UpdateWorldPosition()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_update_world_position(m_zigId);
+	SyncFromZig();
+#else
 	const std::shared_ptr<GameObject> gm = m_gameObject.lock();
 	if (gm->GetParent().expired())
 	{
@@ -378,10 +530,16 @@ void Transform::UpdateWorldPosition()
 
 	//Set new child position (with parent's world position added)
 	m_position = Vector3(posAfterRotation[0] + parentPosition.x, (-posAfterRotation[1] + parentPosition.y), (-posAfterRotation[2] + parentPosition.z));
+#endif
 }
 
 void Transform::UpdateTransformationMatrix()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_set_dirty(m_zigId, m_isTransformationMatrixDirty);
+	bz_transform_update_matrix(m_zigId);
+	SyncFromZig();
+#else
 	if (!m_isTransformationMatrixDirty)
 		return;
 
@@ -408,10 +566,15 @@ void Transform::UpdateTransformationMatrix()
 	transformationMatrix = glm::scale(transformationMatrix, glm::vec3(m_scale.x, m_scale.y, m_scale.z));
 
 	m_onTransformUpdated.Trigger();
+#endif
 }
 
 void Transform::UpdateWorldScale()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_update_world_scale(m_zigId);
+	SyncFromZig();
+#else
 	// The parent's world scale is already up to date (parents are updated before their children)
 	// Children are updated by SetChildrenWorldPositions, so there is no need to go through them here
 	if (const std::shared_ptr<GameObject> parentGm = m_gameObject.lock()->GetParent().lock())
@@ -422,25 +585,38 @@ void Transform::UpdateWorldScale()
 	{
 		m_scale = m_localScale;
 	}
+#endif
 }
 
 void Transform::UpdateLocalRotation()
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	bz_transform_update_local_rotation(m_zigId);
+	SyncFromZig();
+#else
 	m_localRotation = m_localRotationQuaternion.ToEuler();
+#endif
 }
 
 Vector3 Transform::GetLocalPositionFromMatrices(const glm::mat4& childMatrix, const glm::mat4& parentMatrix) const
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	return FromBones(bz_transform_get_local_position_from_matrices(ToBones(childMatrix), ToBones(parentMatrix)));
+#else
 	const glm::mat4 parentGlobalTransformInverse = glm::inverse(parentMatrix);
 	const glm::mat4 childLocalTransform = parentGlobalTransformInverse * childMatrix;
 
 	const glm::vec3 childLocalPosition = glm::vec3(childLocalTransform[3]);
 
 	return Vector3(-childLocalPosition.x, childLocalPosition.y, childLocalPosition.z);
+#endif
 }
 
 Vector3 Transform::GetLocalRotationFromWorldRotations(const Vector3& childWorldRotation, const Vector3& parentWorldRotation) const
 {
+#if defined(BONES_ZIG_TRANSFORM)
+	return FromBones(bz_transform_get_local_rotation_from_world_rotations(ToBones(childWorldRotation), ToBones(parentWorldRotation)));
+#else
 	const glm::quat quatParentGlobal = glm::quat(glm::radians(glm::vec3(parentWorldRotation.z, parentWorldRotation.x, parentWorldRotation.y)));
 	const glm::quat quatChildGlobal = glm::quat(glm::radians(glm::vec3(childWorldRotation.z, childWorldRotation.x, childWorldRotation.y)));
 
@@ -465,4 +641,5 @@ Vector3 Transform::GetLocalRotationFromWorldRotations(const Vector3& childWorldR
 	z = glm::degrees(z);
 
 	return Vector3(y, x, z); // and not x, y, z
+#endif
 }

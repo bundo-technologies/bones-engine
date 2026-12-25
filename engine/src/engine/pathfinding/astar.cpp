@@ -10,6 +10,85 @@
 
 #include <cstdint>
 
+#if defined(BONES_ZIG_PATHFINDING)
+
+// The algorithm lives in engine/zig/pathfinding.zig; this class owns the two
+// flat buffers and keeps the public API.
+
+Astar::Astar()
+{
+}
+
+Astar::~Astar()
+{
+	DeleteGrid();
+}
+
+void Astar::SetGridSize(int xSize, int ySize)
+{
+	DeleteGrid();
+	if (xSize > 0 && ySize > 0)
+	{
+		BzAstarTile* newGrid = (BzAstarTile*)malloc((size_t)xSize * ySize * sizeof(BzAstarTile));
+		int32_t* newOpen = (int32_t*)malloc((size_t)xSize * ySize * sizeof(int32_t));
+		bz_astar_init(&m_state, newGrid, newOpen, xSize * ySize, xSize, ySize);
+	}
+}
+
+void Astar::DeleteGrid()
+{
+	free(m_state.grid);
+	free(m_state.open);
+	m_state.grid = nullptr;
+	m_state.open = nullptr;
+	m_state.open_count = 0;
+	m_state.x_size = 0;
+	m_state.y_size = 0;
+	m_state.current = -1;
+	m_state.end_tile = -1;
+}
+
+void Astar::ResetGrid()
+{
+	bz_astar_reset(&m_state, true);
+}
+
+void Astar::SetTileIsObstacle(int x, int y, bool isObstacle)
+{
+	bz_astar_set_obstacle(&m_state, x, y, isObstacle);
+}
+
+std::vector<Vector2> Astar::GetPath()
+{
+	m_state.low_accuracy = lowAccuracy;
+	m_state.can_pass_corners = canPassCorners;
+
+	std::vector<Vector2> path;
+	const int capacity = m_state.x_size * m_state.y_size;
+	if (capacity <= 0)
+		return path;
+
+	std::vector<int32_t> indices((size_t)capacity);
+	const int32_t count = bz_astar_get_path(&m_state, indices.data(), capacity);
+	if (count > 0)
+	{
+		path.reserve((size_t)count);
+		for (int32_t i = 0; i < count; i++)
+		{
+			const BzAstarTile& tile = m_state.grid[indices[(size_t)i]];
+			path.push_back(Vector2((float)tile.x, (float)tile.y));
+		}
+	}
+	return path;
+}
+
+void Astar::SetDestination(const Vector2& start, const Vector2& end)
+{
+	bz_astar_set_destination(&m_state, start.x, start.y, end.x, end.y);
+}
+
+#else
+
 Astar::Astar()
 {
 }
@@ -240,3 +319,4 @@ void Astar::SetDestination(const Vector2& start, const Vector2& end)
 		endPos = end;
 	}
 }
+#endif // BONES_ZIG_PATHFINDING

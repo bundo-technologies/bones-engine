@@ -11,6 +11,10 @@
 #include <engine/api.h>
 #include <engine/math/vector2.h>
 
+#if defined(BONES_ZIG_PATHFINDING)
+#include "../../../zig/pathfinding.h"
+#endif
+
 /**
 * @brief Class used for path finding
 */
@@ -58,7 +62,11 @@ public:
 	*/
 	[[nodiscard]] int GetXGridSize() const
 	{
+#if defined(BONES_ZIG_PATHFINDING)
+		return m_state.x_size;
+#else
 		return xGridSize;
+#endif
 	}
 
 	/**
@@ -66,10 +74,27 @@ public:
 	*/
 	[[nodiscard]] int GetYGridSize() const
 	{
+#if defined(BONES_ZIG_PATHFINDING)
+		return m_state.y_size;
+#else
 		return yGridSize;
+#endif
 	}
 
 private:
+
+	/**
+	* @brief Free grid memory
+	*/
+	void DeleteGrid();
+
+#if defined(BONES_ZIG_PATHFINDING)
+
+	// The tile grid, the open list and the search state live in the Zig core
+	// (engine/zig/pathfinding.zig). The C++ side owns the two malloc'ed arrays.
+	BzAstar m_state{};
+
+#else
 
 	class Tile
 	{
@@ -140,11 +165,6 @@ private:
 	void ResetGrid(bool clearObstacles);
 
 	/**
-	* @brief Free grid memory
-	*/
-	void DeleteGrid();
-
-	/**
 	* @brief Process one tick of the pathfinding system
 	*/
 	void ProcessOneStep();
@@ -158,6 +178,8 @@ private:
 	int xGridSize = 0;
 	int yGridSize = 0;
 	bool cantAccess = false;
+
+#endif // BONES_ZIG_PATHFINDING
 
 public:
 	/**

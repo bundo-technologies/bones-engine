@@ -28,6 +28,32 @@
 #include "noise.h"
 #include <time.h>
 
+#if defined(BONES_ZIG_NOISE)
+
+// The algorithm lives in engine/zig/noise.zig; this class is only a C++ shell.
+
+float Noise::Noise1D(float x)
+{
+	return bz_noise_1d(x);
+}
+
+float Noise::Noise2D(float x, float y)
+{
+	return bz_noise_2d(x, y);
+}
+
+float Noise::Noise3D(float x, float y, float z)
+{
+	return bz_noise_3d(x, y, z);
+}
+
+float Noise::Noise4D(float x, float y, float z, float w)
+{
+	return bz_noise_4d(x, y, z, w);
+}
+
+#else
+
  // This is the new and improved, C(2) continuous interpolant
 #define FADE(t) (t * t * t * (t * (t * 6 - 15) + 10))
 
@@ -525,3 +551,4 @@ float Noise::pnoise4(float x, float y, float z, float w,
 }
 
 //---------------------------------------------------------------------
+#endif // BONES_ZIG_NOISE

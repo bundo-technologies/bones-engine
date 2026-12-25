@@ -300,6 +300,12 @@ fn createEngineModule(
     mod.addCMacro("BONES_ZIG_SCENE", "1");
     // Component and gameplay state bookkeeping (engine/zig/gameplay.zig).
     mod.addCMacro("BONES_ZIG_GAMEPLAY", "1");
+    // Transform math and hierarchy (engine/zig/transform.zig).
+    mod.addCMacro("BONES_ZIG_TRANSFORM", "1");
+    // Leaf algorithms (engine/zig/noise.zig, pathfinding.zig, world_partitionner.zig).
+    mod.addCMacro("BONES_ZIG_NOISE", "1");
+    mod.addCMacro("BONES_ZIG_PATHFINDING", "1");
+    mod.addCMacro("BONES_ZIG_WORLD_PARTITION", "1");
     if (optimize == .debug) mod.addCMacro("DEBUG", "1");
     if (is_windows) {
         mod.addCMacro("_WIN32", "1");
@@ -469,6 +475,12 @@ pub fn build(b: *std.Build) void {
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_debug", "engine/zig/debug.zig"));
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_scene", "engine/zig/scene.zig"));
     exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_gameplay", "engine/zig/gameplay.zig"));
+    // transform imports math.zig; do not also link the math library, or both
+    // archives would carry the same exported symbols.
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_transform", "engine/zig/transform.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_noise", "engine/zig/noise.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_pathfinding", "engine/zig/pathfinding.zig"));
+    exe.root_module.linkLibrary(addZigCoreLibrary(b, target, optimize, "bones_zig_world_partitionner", "engine/zig/world_partitionner.zig"));
 
     if (is_native_target and (nim_audio or nim_rhi)) {
         // bones_audio and bones_rhi are Nim: compile them together into one

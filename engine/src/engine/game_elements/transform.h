@@ -14,6 +14,10 @@
 #include <engine/math/quaternion.h>
 #include <engine/constants.h>
 
+#if defined(BONES_ZIG_TRANSFORM)
+#include "../../../zig/transform.h"
+#endif
+
 class GameObject;
 
 /**
@@ -25,7 +29,11 @@ class API Transform : public Reflective, public std::enable_shared_from_this<Tra
 public:
 	Transform() = delete;
 	explicit Transform(const std::shared_ptr<GameObject>& gameObject);
+#if defined(BONES_ZIG_TRANSFORM)
+	virtual ~Transform();
+#else
 	virtual ~Transform() = default;
+#endif
 
 	/**
 	* @brief Get position
@@ -322,6 +330,22 @@ private:
 	[[nodiscard]] Vector3 GetLocalRotationFromWorldRotations(const Vector3& childWorldRotation, const Vector3& parentWorldRotation) const;
 	size_t lastMVPFrame = 0;
 	bool m_isNormalMatrixDirty = true;
+#if defined(BONES_ZIG_TRANSFORM)
+	/**
+	* @brief Opaque handle in the Zig transform table (engine/zig/transform.zig)
+	*/
+	uint32_t m_zigId = 0;
+
+	/**
+	* @brief Refresh the C++ mirror fields from the Zig core
+	*/
+	void SyncFromZig();
+
+	/**
+	* @brief Callback invoked by the Zig core after a matrix update
+	*/
+	static void OnZigMatrixUpdated(void* user);
+#endif
 public:
 	// [Internal]
 	bool m_isTransformationMatrixDirty = true;

@@ -22,18 +22,24 @@
 extern "C" {
 #endif
 
+#ifndef BZ_VEC2_DEFINED
+#define BZ_VEC2_DEFINED
 typedef struct BzVec2
 {
 	float x;
 	float y;
 } BzVec2;
+#endif
 
+#ifndef BZ_VEC3_DEFINED
+#define BZ_VEC3_DEFINED
 typedef struct BzVec3
 {
 	float x;
 	float y;
 	float z;
 } BzVec3;
+#endif
 
 /* A non-owning view of a part of a string. */
 typedef struct BzStringSpan

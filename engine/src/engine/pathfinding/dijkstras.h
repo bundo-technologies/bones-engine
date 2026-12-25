@@ -10,6 +10,10 @@
 
 #include <engine/api.h>
 
+#if defined(BONES_ZIG_PATHFINDING)
+#include "../../../zig/pathfinding.h"
+#endif
+
 class API Dijkstras
 {
 public:
